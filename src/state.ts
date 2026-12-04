@@ -118,18 +118,18 @@ function emptyData(): StateData {
   return { conversations: new Map(), users: new Map(), admins: new Map(), seen: new Map() }
 }
 
-function loadState(path: string, log: Logger): StateData {
-  if (!existsSync(path)) return emptyData()
-  const parsed = parseJson(readFileSync(path, "utf8"))
+function parseState(text: string | undefined, source: string, log: Logger): StateData {
+  if (text === undefined) return emptyData()
+  const parsed = parseJson(text)
   if (parsed === undefined || !isJsonObject(parsed)) {
-    throw new Error(`State file ${path} is not valid JSON; fix or remove it`)
+    throw new Error(`State ${source} is not valid JSON; fix or remove it`)
   }
   const version = numberField(parsed, "version") ?? 1
   if (version === STATE_VERSION) return readVersionTwo(parsed)
-  if (version !== 1) throw new Error(`State file ${path} has unsupported version ${version}`)
+  if (version !== 1) throw new Error(`State ${source} has unsupported version ${version}`)
   const dropped = Object.keys(objectField(parsed, "chats") ?? {}).length
   if (dropped > 0) {
-    log.info(`state file ${path} is version 1; dropped ${dropped} old conversation(s) while migrating to version 2`)
+    log.info(`state ${source} is version 1; dropped ${dropped} old conversation(s) while migrating to version 2`)
   }
   return emptyData()
 }
@@ -149,18 +149,37 @@ function serialize(data: StateData): string {
 }
 
 export function createFileStore(path: string, log: Logger = consoleLogger): BridgeStore {
-  const data = loadState(path, log)
-  let writes: Promise<void> = Promise.resolve()
-
-  async function persist(): Promise<void> {
+  const text = existsSync(path) ? readFileSync(path, "utf8") : undefined
+  return createStore(parseState(text, `file ${path}`, log), async (serialized) => {
     const tmp = `${path}.${process.pid}.tmp`
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(tmp, serialize(data), { mode: 0o600 })
+    await writeFile(tmp, serialized, { mode: 0o600 })
     await rename(tmp, path)
+  })
+}
+
+/**
+ * Keeps the state document at an HTTP URL: GET reads it (404 means no state yet) and PUT
+ * replaces it. Used where the container's disk does not survive a restart.
+ */
+export async function createHttpStore(url: string, log: Logger = consoleLogger): Promise<BridgeStore> {
+  const source = `at ${new URL(url).origin}`
+  const response = await fetch(url)
+  if (response.status !== 404 && !response.ok) {
+    throw new Error(`State ${source} could not be read: HTTP ${response.status}`)
   }
+  const text = response.status === 404 ? undefined : await response.text()
+  return createStore(parseState(text, source, log), async (serialized) => {
+    const saved = await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: serialized })
+    if (!saved.ok) throw new Error(`State ${source} could not be saved: HTTP ${saved.status}`)
+  })
+}
+
+function createStore(data: StateData, write: (serialized: string) => Promise<void>): BridgeStore {
+  let writes: Promise<void> = Promise.resolve()
 
   function enqueuePersist(): Promise<void> {
-    const next = writes.then(persist)
+    const next = writes.then(() => write(serialize(data)))
     writes = next.catch(() => undefined)
     return next
   }

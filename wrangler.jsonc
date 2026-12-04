@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "zalo-kanna-bridge",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-12-04",
+  "observability": { "enabled": true },
+  // Starts the container after a deploy and renews its inactivity timeout (see BridgeContainer).
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "containers": [
+    {
+      "class_name": "BridgeContainer",
+      "scheduling_policy": "durable_object",
+      "images": { "bridge": { "dockerfile": "./Dockerfile" } }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "BRIDGE", "class_name": "BridgeContainer" },
+      { "name": "STATE", "class_name": "StateStore" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BridgeContainer", "StateStore"] }]
+  // Settings are set as secrets with `wrangler secret put` / `wrangler secret bulk`, so they are
+  // never in this file; the Worker passes the BRIDGE_VARS listed in cloudflare/worker.ts to the container.
+}
