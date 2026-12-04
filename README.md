@@ -108,7 +108,9 @@ bunx wrangler secret bulk .env   # or: bunx wrangler secret put ZALO_BOT_TOKEN, 
 bun run cf:deploy
 ```
 
-Then register `https://zalo-kanna-bridge.<your-subdomain>.workers.dev/zalo/webhook` as the webhook. `cf:deploy` updates the Durable Object code immediately; without that flag the running container keeps the object on the old version. A deploy or a changed secret restarts the container at the next request or cron run, which ends any turn in flight, as a redeploy on Docker would.
+Then register `https://zalo-kanna-bridge.<your-subdomain>.workers.dev/zalo/webhook` as the webhook.
+
+After that, every push to `main` that passes CI is deployed by the `deploy` job in `.github/workflows/ci.yml`. It needs the repository secret `CLOUDFLARE_API_TOKEN`, an API token with Workers Scripts Write, Workers Containers Write, Cloudchamber Write and Account Settings Read on the account, and the repository variable `CLOUDFLARE_ACCOUNT_ID`. `cf:deploy` updates the Durable Object code immediately; without that flag the running container keeps the object on the old version. A deploy or a changed secret restarts the container at the next request or cron run, which ends any turn in flight, as a redeploy on Docker would.
 
 ## Register the webhook
 
