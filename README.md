@@ -48,6 +48,7 @@ All configuration is through environment variables, validated at startup. The br
 | `PORT` | no | `3000` | HTTP port. |
 | `WEBHOOK_PATH` | no | `/zalo/webhook` | Path Zalo posts to. |
 | `STATE_FILE` | no | `./data/state.json` | Where conversations, users and assignments are stored. |
+| `STATE_URL` | no | | Keep the state document at this URL instead of `STATE_FILE`: `GET` reads it (`404` means no state yet) and `PUT` replaces it. The Cloudflare deployment sets it. |
 | `KANNA_TURN_DEADLINE_SECONDS` | no | `1800` | How long to follow one turn before telling the user to check Kanna. |
 | `BRIDGE_LANGUAGE` | no | `en` | Language of every message the bridge itself sends: `en` or `vi`. Anything else is a startup error. The text sent to the Kanna agent stays English. |
 | `PROGRESS_ACK` | no | `true` | Send an acknowledgement ("Got it, working on it…") as soon as a message is accepted for Kanna. `true` or `false`. |
@@ -91,6 +92,23 @@ docker run -d --name zalo-kanna-bridge \
 ```
 
 The image runs as the non-root `bun` user, stores state in `/app/data/state.json`, and exposes a `/healthz` health check. **Mount a volume on `/app/data`** (in Dokploy, add a volume mount to `/app/data`) or the conversation mapping is lost on every redeploy. Set the environment variables in the Dokploy environment tab and point the domain at port 3000.
+
+## Deploy to Cloudflare Containers
+
+`wrangler.jsonc` and `cloudflare/worker.ts` run the same image as a Cloudflare Container, using the `durable_object` scheduling policy (Workers Paid plan):
+
+- The Worker forwards every request to one `BridgeContainer` Durable Object, which owns the single container. There is only ever one instance, because the bridge keeps in-flight turns in memory.
+- State is kept in the `StateStore` Durable Object. The container reaches it at `http://state.internal/state` (`STATE_URL`), an outbound intercept handled by the Worker, so state survives restarts and redeploys.
+- The container is never stopped for inactivity, because a Kanna turn makes no inbound requests. A cron trigger every 5 minutes renews the inactivity timeout, starts the container after a deploy or a crash, and restarts it when the image or its settings change.
+
+Set the bridge's environment variables (see the table above, except `PORT`, `STATE_FILE` and `STATE_URL`) as Worker secrets, then deploy:
+
+```bash
+bunx wrangler secret bulk .env   # or: bunx wrangler secret put ZALO_BOT_TOKEN, ...
+bun run cf:deploy
+```
+
+Then register `https://zalo-kanna-bridge.<your-subdomain>.workers.dev/zalo/webhook` as the webhook. `cf:deploy` updates the Durable Object code immediately; without that flag the running container keeps the object on the old version. A deploy or a changed secret restarts the container at the next request or cron run, which ends any turn in flight, as a redeploy on Docker would.
 
 ## Register the webhook
 

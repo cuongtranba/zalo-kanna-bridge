@@ -12,6 +12,8 @@ export interface Config {
   port: number
   webhookPath: string
   stateFile: string
+  /** When set, state is kept at this URL (GET/PUT) instead of in stateFile. */
+  stateUrl?: string
   turnDeadlineSeconds: number
   progressPollSeconds: number
   progressUpdateSeconds: number
@@ -149,6 +151,11 @@ export function parseConfig(env: Env): Config {
   const routerTimeoutSeconds = boundedInt(env, "ROUTER_TIMEOUT_SECONDS", { fallback: 60, min: 10, max: 300 }, problems)
   const bridgeLanguage = language(env, "BRIDGE_LANGUAGE", problems)
 
+  const stateUrl = present(env, "STATE_URL")
+  if (stateUrl !== undefined && !URL.canParse(stateUrl)) {
+    problems.push("STATE_URL must be a valid URL")
+  }
+
   const webhookPath = present(env, "WEBHOOK_PATH") ?? "/zalo/webhook"
   if (!webhookPath.startsWith("/")) {
     problems.push("WEBHOOK_PATH must start with /")
@@ -169,6 +176,7 @@ export function parseConfig(env: Env): Config {
     port,
     webhookPath,
     stateFile: present(env, "STATE_FILE") ?? "./data/state.json",
+    stateUrl,
     turnDeadlineSeconds,
     progressPollSeconds,
     progressUpdateSeconds,

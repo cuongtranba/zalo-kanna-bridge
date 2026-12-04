@@ -3,7 +3,7 @@ import { ConfigError, parseConfig } from "./config"
 import { errorMessage } from "./json"
 import { createKannaMcpApi } from "./kanna"
 import { messagesFor } from "./messages"
-import { createFileStore } from "./state"
+import { createFileStore, createHttpStore } from "./state"
 import { createZaloApi, fetchBotDisplayName } from "./zalo"
 
 function loadConfig() {
@@ -33,7 +33,7 @@ const bridge = createBridge({
   config: { ...config, botDisplayName },
   kanna: createKannaMcpApi({ url: config.kannaMcpUrl, password: config.kannaPassword }),
   zalo: createZaloApi({ token: config.zaloBotToken }),
-  store: createFileStore(config.stateFile),
+  store: config.stateUrl === undefined ? createFileStore(config.stateFile) : await createHttpStore(config.stateUrl),
   messages: messagesFor(config.language),
 })
 
