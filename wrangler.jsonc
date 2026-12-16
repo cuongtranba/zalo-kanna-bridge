@@ -6,6 +6,8 @@
   // node:crypto and node:path, used by the bridge code in src/.
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
+  // No cron: an empty list removes the old container keep-alive; leaving "triggers" out would keep it.
+  "triggers": { "crons": [] },
   "durable_objects": {
     "bindings": [
       { "name": "BRIDGE", "class_name": "BridgeRuntime" },
