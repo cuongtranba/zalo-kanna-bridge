@@ -48,7 +48,7 @@ All configuration is through environment variables, validated at startup. The br
 | `PORT` | no | `3000` | HTTP port. |
 | `WEBHOOK_PATH` | no | `/zalo/webhook` | Path Zalo posts to. |
 | `STATE_FILE` | no | `./data/state.json` | Where conversations, users and assignments are stored. |
-| `STATE_URL` | no | | Keep the state document at this URL instead of `STATE_FILE`: `GET` reads it (`404` means no state yet) and `PUT` replaces it. The Cloudflare deployment sets it. |
+| `STATE_URL` | no | | Keep the state document at this URL instead of `STATE_FILE`: `GET` reads it (`404` means no state yet) and `PUT` replaces it. The Cloudflare deployment keeps it in a Durable Object instead. |
 | `KANNA_TURN_DEADLINE_SECONDS` | no | `1800` | How long to follow one turn before telling the user to check Kanna. |
 | `BRIDGE_LANGUAGE` | no | `en` | Language of every message the bridge itself sends: `en` or `vi`. Anything else is a startup error. The text sent to the Kanna agent stays English. |
 | `PROGRESS_ACK` | no | `true` | Send an acknowledgement ("Got it, working on it…") as soon as a message is accepted for Kanna. `true` or `false`. |
@@ -93,13 +93,14 @@ docker run -d --name zalo-kanna-bridge \
 
 The image runs as the non-root `bun` user, stores state in `/app/data/state.json`, and exposes a `/healthz` health check. **Mount a volume on `/app/data`** (in Dokploy, add a volume mount to `/app/data`) or the conversation mapping is lost on every redeploy. Set the environment variables in the Dokploy environment tab and point the domain at port 3000.
 
-## Deploy to Cloudflare Containers
+## Deploy to Cloudflare Workers
 
-`wrangler.jsonc` and `cloudflare/worker.ts` run the same image as a Cloudflare Container, using the `durable_object` scheduling policy (Workers Paid plan):
+`wrangler.jsonc` and `cloudflare/worker.ts` run the bridge code itself in a Worker with two Durable Objects. There is no container and no cron trigger, so at this bridge's traffic it stays inside the usage the Workers Paid plan includes:
 
-- The Worker forwards every request to one `BridgeContainer` Durable Object, which owns the single container. There is only ever one instance, because the bridge keeps in-flight turns in memory.
-- State is kept in the `StateStore` Durable Object. The container reaches it at `http://state.internal/state` (`STATE_URL`), an outbound intercept handled by the Worker, so state survives restarts and redeploys.
-- The container is never stopped for inactivity, because a Kanna turn makes no inbound requests. A cron trigger every 5 minutes renews the inactivity timeout, starts the container after a deploy or a crash, and restarts it when the image or its settings change.
+- The Worker forwards every request to one `BridgeRuntime` Durable Object, which runs the bridge. There is only ever one instance, because the bridge follows in-flight turns in memory.
+- A webhook is answered at once. The Kanna turn it started keeps running in the object: its pending calls to Kanna and Zalo keep the object in memory (compatibility date 2026-10-01 or later; each call for up to 15 minutes, and the bridge makes a new one at least every `PROGRESS_POLL_SECONDS`).
+- Once no turn is running the object leaves memory and stops costing duration. The next webhook starts it again within a second.
+- State, including turns waiting for `/approve`, `/deny` or `/answer`, is kept in the `StateStore` Durable Object, so it survives that and every redeploy.
 
 Set the bridge's environment variables (see the table above, except `PORT`, `STATE_FILE` and `STATE_URL`) as Worker secrets, then deploy:
 
@@ -110,7 +111,9 @@ bun run cf:deploy
 
 Then register `https://zalo-kanna-bridge.<your-subdomain>.workers.dev/zalo/webhook` as the webhook.
 
-After that, every push to `main` that passes CI is deployed by the `deploy` job in `.github/workflows/ci.yml`. It needs the repository secret `CLOUDFLARE_API_TOKEN`, an API token with Workers Scripts Write, Workers Containers Write, Cloudchamber Write and Account Settings Read on the account, and the repository variable `CLOUDFLARE_ACCOUNT_ID`. `cf:deploy` updates the Durable Object code immediately; without that flag the running container keeps the object on the old version. A deploy or a changed secret restarts the container at the next request or cron run, which ends any turn in flight, as a redeploy on Docker would.
+After that, every push to `main` that passes CI is deployed by the `deploy` job in `.github/workflows/ci.yml`. It needs the repository secret `CLOUDFLARE_API_TOKEN`, an API token with Workers Scripts Write and Account Settings Read on the account, and the repository variable `CLOUDFLARE_ACCOUNT_ID`. `cf:deploy` updates the Durable Object code immediately, which ends any turn in flight, as a redeploy on Docker would.
+
+To try the Worker locally, `bunx wrangler dev --env-file .env` runs it with local Durable Objects.
 
 ## Register the webhook
 
@@ -208,7 +211,7 @@ Commands are matched on the first word, case-insensitively, and handled by the b
 
 Paths must be absolute (`/srv/data`) or start with `~/`. Relative paths are refused.
 
-A superadmin who runs `/approve`, `/deny` or `/answer` without an id acts on their own waiting conversation. When a user's turn is waiting, every superadmin who has messaged the bot in a private chat is notified with the request and `/approve <zaloId>`, `/deny <zaloId> <reason>`, `/answer <zaloId> <text>`. The id form works while the bridge keeps running; the pending request itself stays in Kanna.
+A superadmin who runs `/approve`, `/deny` or `/answer` without an id acts on their own waiting conversation. When a user's turn is waiting, every superadmin who has messaged the bot in a private chat is notified with the request and `/approve <zaloId>`, `/deny <zaloId> <reason>`, `/answer <zaloId> <text>`. The waiting turn is kept in the bridge's state, so the id form also works after a restart or redeploy.
 
 ## Ask the bot in plain language
 
@@ -239,7 +242,6 @@ Supported actions are `assign {userId, dir}`, `unassign {userId}` and `set_dir {
 - A `ZALO_BRIDGE_ACTION` line is only recognised when it arrives whole inside one piece of Kanna text; a line split across two pieces would not be stripped.
 - Replies are plain text; Zalo markdown or HTML rendering is not used.
 - State (conversations, users, assignments, who messaged the bot) lives in a single JSON file, so run one instance. An old version 1 state file is migrated on start; its conversations are dropped, so each person starts a fresh Kanna chat.
-- `/approve <zaloId>` needs the bridge to have seen that user's waiting turn since it started. After a restart, answer in Kanna.
 - Admin notifications about a waiting user go to each superadmin's most recent private chat with the bot, so a superadmin who has only used groups is not notified.
 
 ## Development

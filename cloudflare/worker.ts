@@ -1,30 +1,23 @@
-import { DurableObject, WorkerEntrypoint } from "cloudflare:workers"
-
-declare global {
-  namespace Cloudflare {
-    // Types ctx.exports (the loopback bindings used for the state intercept).
-    interface GlobalProps {
-      mainModule: typeof import("./worker")
-    }
-  }
-}
+import { DurableObject } from "cloudflare:workers"
+import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js"
+import { createBridge, type Bridge } from "../src/bridge"
+import { parseConfig } from "../src/config"
+import { errorMessage } from "../src/json"
+import { createKannaMcpApi } from "../src/kanna"
+import { messagesFor } from "../src/messages"
+import { createHttpStore } from "../src/state"
+import { createZaloApi, fetchBotDisplayName } from "../src/zalo"
 
 interface Env {
-  BRIDGE: DurableObjectNamespace<BridgeContainer>
+  BRIDGE: DurableObjectNamespace<BridgeRuntime>
   STATE: DurableObjectNamespace<StateStore>
   [name: string]: unknown
 }
 
 const BRIDGE_NAME = "main"
-const BRIDGE_PORT = 3000
-const IMAGE = "bridge"
-/** Host the container uses for its state document; the Worker answers it, nothing on the internet does. */
-const STATE_HOST = "state.internal"
+/** The state document's URL; the request goes to the StateStore Durable Object, never to the network. */
+const STATE_URL = "http://state.internal/state"
 const STATE_KEY = "state.json"
-/** The platform maximum. The cron trigger renews it, so the container never stops for inactivity. */
-const INACTIVITY_TIMEOUT_MS = 6 * 60 * 60 * 1000
-const READY_ATTEMPTS = 150
-const READY_INTERVAL_MS = 200
 
 /** Variables the bridge reads (see src/config.ts) that are copied from the Worker's vars and secrets. */
 const BRIDGE_VARS = [
@@ -49,7 +42,7 @@ const BRIDGE_VARS = [
 ] as const
 
 function bridgeEnv(env: Env): Record<string, string> {
-  const vars: Record<string, string> = { STATE_URL: `http://${STATE_HOST}/state` }
+  const vars: Record<string, string> = {}
   for (const name of BRIDGE_VARS) {
     const value = env[name]
     if (typeof value === "string" && value !== "") vars[name] = value
@@ -57,12 +50,18 @@ function bridgeEnv(env: Env): Record<string, string> {
   return vars
 }
 
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+/**
+ * The bridge reads only the text content of Kanna's tool results, and the SDK's default Ajv
+ * validator compiles schemas with `new Function`, which Workers forbid. So output schemas are
+ * not checked here.
+ */
+const acceptAnyOutput: jsonSchemaValidator = {
+  getValidator<T>(): JsonSchemaValidator<T> {
+    return (input) => ({ valid: true, data: input as T, errorMessage: undefined })
+  },
 }
 
-/** Holds the bridge's state document, so it outlives container restarts and redeploys. */
+/** Holds the bridge's state document, so it outlives restarts and redeploys. */
 export class StateStore extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     if (request.method === "PUT") {
@@ -75,101 +74,63 @@ export class StateStore extends DurableObject<Env> {
   }
 }
 
-/** Answers the container's requests to http://state.internal from the StateStore. */
-export class StateProxy extends WorkerEntrypoint<Env> {
-  override fetch(request: Request): Promise<Response> {
-    return this.env.STATE.getByName(BRIDGE_NAME).fetch(request)
-  }
-}
-
 /**
- * Owns the single bridge container. The bridge keeps in-memory turn state, so there is exactly
- * one instance, and it is never stopped for inactivity: a Kanna turn runs long after the webhook
- * that started it has returned. The container is restarted when the image or its env changes.
+ * Runs the bridge itself. There is exactly one instance, because the bridge keeps in-flight turns
+ * in memory. A webhook is answered at once and the Kanna turn it started keeps running here: the
+ * pending calls to Kanna and Zalo keep the object in memory (compatibility date 2026-10-01 or
+ * later), and once nothing is pending it is evicted and stops costing duration.
  */
-export class BridgeContainer extends DurableObject<Env> {
-  private starting: Promise<void> | undefined
+export class BridgeRuntime extends DurableObject<Env> {
+  private bridge: Promise<Bridge> | undefined
 
-  private get container(): Container {
-    const container = this.ctx.container
-    if (container === undefined) throw new Error("BridgeContainer has no container configured")
-    return container
-  }
-
-  /** Starts the container if it is not running the current image and env, and waits until it answers. */
-  private async ensureReady(): Promise<void> {
-    const container = this.container
-    const image = container.images[IMAGE]
-    if (image === undefined) throw new Error(`no container image named ${IMAGE}`)
-    const env = bridgeEnv(this.env)
-    const config = await sha256(JSON.stringify(env))
-    const info = container.running ? await container.inspect() : null
-    const current = info !== null && info.image === image && info.labels.config === config
-    if (info !== null && !current) {
-      console.log("bridge container runs an older image or env; restarting it")
-      await container.destroy()
+  private async create(): Promise<Bridge> {
+    const config = parseConfig(bridgeEnv(this.env))
+    let botDisplayName: string | undefined
+    try {
+      botDisplayName = await fetchBotDisplayName({ token: config.zaloBotToken })
+    } catch (error) {
+      console.warn(`could not read the bot name via getMe; @mentions will not be stripped: ${errorMessage(error)}`)
     }
-    await container.interceptOutboundHttp(STATE_HOST, this.ctx.exports.StateProxy)
-    if (!current) {
-      container.start({ image, instance: "basic", enableInternet: true, env, labels: { config } })
-      container.monitor().then(
-        () => console.log("bridge container exited"),
-        (error: unknown) => console.error(`bridge container failed: ${String(error)}`),
-      )
-    }
-    await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
-    await this.waitUntilHealthy()
-  }
-
-  private async waitUntilHealthy(): Promise<void> {
-    const port = this.container.getTcpPort(BRIDGE_PORT)
-    let lastError: unknown
-    for (let attempt = 0; attempt < READY_ATTEMPTS; attempt++) {
-      try {
-        const response = await port.fetch("http://container/healthz", { signal: AbortSignal.timeout(1000) })
-        await response.body?.cancel()
-        if (response.ok) return
-        lastError = new Error(`health check returned HTTP ${response.status}`)
-      } catch (error) {
-        lastError = error
-      }
-      await scheduler.wait(READY_INTERVAL_MS)
-    }
-    throw new Error(`bridge container did not become healthy on port ${BRIDGE_PORT}`, { cause: lastError })
-  }
-
-  private ready(): Promise<void> {
-    this.starting ??= this.ensureReady().finally(() => {
-      this.starting = undefined
+    const state = this.env.STATE.getByName(BRIDGE_NAME)
+    const store = await createHttpStore(STATE_URL, undefined, (url, init) => state.fetch(new Request(url, init)))
+    console.log(`zalo-kanna-bridge started; bot name ${botDisplayName ?? "unknown"}; ${config.superadminIds.size} superadmin(s)`)
+    return createBridge({
+      config: { ...config, botDisplayName },
+      kanna: createKannaMcpApi({
+        url: config.kannaMcpUrl,
+        password: config.kannaPassword,
+        jsonSchemaValidator: acceptAnyOutput,
+      }),
+      zalo: createZaloApi({ token: config.zaloBotToken }),
+      store,
+      messages: messagesFor(config.language),
     })
-    return this.starting
+  }
+
+  private ready(): Promise<Bridge> {
+    this.bridge ??= this.create().catch((error: unknown) => {
+      this.bridge = undefined
+      throw error
+    })
+    return this.bridge
   }
 
   override async fetch(request: Request): Promise<Response> {
-    await this.ready()
-    // The container only speaks plain HTTP; the hop from the Durable Object is already private.
-    const url = new URL(request.url)
-    url.protocol = "http:"
-    url.host = "container"
-    const headers = new Headers(request.headers)
-    headers.delete("host")
-    const forwarded = new Request(url, { method: request.method, headers, body: request.body, redirect: "manual" })
-    return this.container.getTcpPort(BRIDGE_PORT).fetch(forwarded)
+    let bridge: Bridge
+    try {
+      bridge = await this.ready()
+    } catch (error) {
+      console.error(`zalo-kanna-bridge could not start: ${errorMessage(error)}`)
+      return new Response("bridge unavailable", { status: 503 })
+    }
+    const response = await bridge.fetch(request)
+    this.ctx.waitUntil(bridge.idle())
+    return response
   }
-}
-
-function bridge(env: Env): DurableObjectStub<BridgeContainer> {
-  return env.BRIDGE.getByName(BRIDGE_NAME)
 }
 
 export default {
   fetch(request, env) {
-    return bridge(env).fetch(request)
-  },
-  // Starts or updates the container after a deploy or a crash, and renews its inactivity timeout.
-  async scheduled(_controller, env) {
-    const response = await bridge(env).fetch(new Request("http://bridge/healthz"))
-    await response.body?.cancel()
-    if (!response.ok) throw new Error(`bridge health check failed: HTTP ${response.status}`)
+    return env.BRIDGE.getByName(BRIDGE_NAME).fetch(request)
   },
 } satisfies ExportedHandler<Env>

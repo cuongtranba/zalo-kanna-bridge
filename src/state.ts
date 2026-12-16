@@ -32,6 +32,17 @@ export interface SeenRecord {
   lastReplied?: number
 }
 
+/** A turn that stopped for a permission or a question, so /approve, /deny and /answer find it after a restart. */
+export interface WaitingRecord {
+  role: "superadmin" | "user"
+  fromId: string
+  name: string
+  chatId: string
+  chatType: string
+  kannaChatId: string
+  cursor?: number
+}
+
 export interface BridgeStore {
   getConversation(key: string): Conversation | undefined
   setConversation(key: string, conversation: Conversation): Promise<void>
@@ -45,6 +56,10 @@ export interface BridgeStore {
   getSeen(zaloId: string): SeenRecord | undefined
   setSeen(zaloId: string, record: SeenRecord): Promise<void>
   listSeen(): [string, SeenRecord][]
+  getWaiting(key: string): WaitingRecord | undefined
+  listWaiting(): [string, WaitingRecord][]
+  setWaiting(key: string, record: WaitingRecord): Promise<void>
+  deleteWaiting(key: string): Promise<void>
 }
 
 interface StateData {
@@ -52,6 +67,7 @@ interface StateData {
   users: Map<string, UserRecord>
   admins: Map<string, AdminRecord>
   seen: Map<string, SeenRecord>
+  waiting: Map<string, WaitingRecord>
 }
 
 const STATE_VERSION = 2
@@ -111,11 +127,29 @@ function readVersionTwo(parsed: JsonObject): StateData {
       ...(lastReplied === undefined ? {} : { lastReplied }),
     })
   }
+  for (const [key, value] of entries(parsed, "waiting")) {
+    const role = stringField(value, "role")
+    const fromId = stringField(value, "fromId")
+    const chatId = stringField(value, "chatId")
+    const kannaChatId = stringField(value, "kannaChatId")
+    if (role !== "superadmin" && role !== "user") continue
+    if (fromId === undefined || chatId === undefined || kannaChatId === undefined) continue
+    const cursor = numberField(value, "cursor")
+    data.waiting.set(key, {
+      role,
+      fromId,
+      name: stringField(value, "name") ?? fromId,
+      chatId,
+      chatType: stringField(value, "chatType") ?? "unknown",
+      kannaChatId,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+  }
   return data
 }
 
 function emptyData(): StateData {
-  return { conversations: new Map(), users: new Map(), admins: new Map(), seen: new Map() }
+  return { conversations: new Map(), users: new Map(), admins: new Map(), seen: new Map(), waiting: new Map() }
 }
 
 function parseState(text: string | undefined, source: string, log: Logger): StateData {
@@ -142,6 +176,7 @@ function serialize(data: StateData): string {
       users: Object.fromEntries(data.users),
       admins: Object.fromEntries(data.admins),
       seen: Object.fromEntries(data.seen),
+      waiting: Object.fromEntries(data.waiting),
     },
     null,
     2,
@@ -158,19 +193,26 @@ export function createFileStore(path: string, log: Logger = consoleLogger): Brid
   })
 }
 
+export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
+
 /**
  * Keeps the state document at an HTTP URL: GET reads it (404 means no state yet) and PUT
- * replaces it. Used where the container's disk does not survive a restart.
+ * replaces it. Used where there is no disk that survives a restart; on Cloudflare, fetchFn
+ * reaches the StateStore Durable Object instead of the network.
  */
-export async function createHttpStore(url: string, log: Logger = consoleLogger): Promise<BridgeStore> {
+export async function createHttpStore(
+  url: string,
+  log: Logger = consoleLogger,
+  fetchFn: FetchFn = fetch,
+): Promise<BridgeStore> {
   const source = `at ${new URL(url).origin}`
-  const response = await fetch(url)
+  const response = await fetchFn(url)
   if (response.status !== 404 && !response.ok) {
     throw new Error(`State ${source} could not be read: HTTP ${response.status}`)
   }
   const text = response.status === 404 ? undefined : await response.text()
   return createStore(parseState(text, source, log), async (serialized) => {
-    const saved = await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: serialized })
+    const saved = await fetchFn(url, { method: "PUT", headers: { "content-type": "application/json" }, body: serialized })
     if (!saved.ok) throw new Error(`State ${source} could not be saved: HTTP ${saved.status}`)
   })
 }
@@ -226,5 +268,15 @@ function createStore(data: StateData, write: (serialized: string) => Promise<voi
       return enqueuePersist()
     },
     listSeen: () => [...data.seen.entries()],
+    getWaiting: (key) => data.waiting.get(key),
+    listWaiting: () => [...data.waiting.entries()],
+    setWaiting(key, record) {
+      data.waiting.set(key, record)
+      return enqueuePersist()
+    },
+    deleteWaiting(key) {
+      if (!data.waiting.delete(key)) return Promise.resolve()
+      return enqueuePersist()
+    },
   }
 }

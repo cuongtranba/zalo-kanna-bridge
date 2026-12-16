@@ -600,6 +600,26 @@ test("a user's waiting step is announced to the admin and /approve <id> answers 
   expect(textsTo(zalo, "user-chat")[1]).toBe("ran it")
 })
 
+test("a user's waiting step can still be approved by id after the bridge restarts", async () => {
+  const kanna = createFakeKanna({
+    send: waitingTurn,
+    wait: (args) => kannaResult({ chatId: args.chatId, assistantText: "ran it", cursor: 20 }),
+  })
+  kanna.pendingRequests = [BASH_REQUEST]
+  const zalo = createFakeZalo()
+  const stateFile = await newStateFile()
+  const first = newBridge(kanna, zalo, stateFile)
+  await assign(first, USER_A, "~/Kanna/alice")
+  await say(first, { fromId: USER_A, displayName: "Alice", chatId: "user-chat", text: "clean up" })
+
+  const restarted = newBridge(kanna, zalo, stateFile)
+  await say(restarted, { chatId: ADMIN_CHAT, text: `/approve ${USER_A}` })
+
+  expect(kanna.answers).toEqual([{ chatId: "kanna-chat-1", toolRequestId: "req-1", decision: { kind: "allow" } }])
+  expect(kanna.waits.map((wait) => [wait.chatId, wait.cursor])).toEqual([["kanna-chat-1", 7]])
+  expect(textsTo(zalo, "user-chat")[1]).toBe("ran it")
+})
+
 test("when no admin has messaged the bot privately the waiting user's step is logged as unnotified", async () => {
   const kanna = createFakeKanna({ send: waitingTurn })
   const log = createLogCapture()

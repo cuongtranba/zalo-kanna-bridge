@@ -15,8 +15,7 @@ jobs:
       - run: bun test
 
   # Deploys every push to main that passes the tests to Cloudflare (see "Deploy to Cloudflare
-  # Containers" in the README). The container switches to the new image at the next request or
-  # cron run, within 5 minutes.
+  # Workers" in the README). The bridge's Durable Object switches to the new code immediately.
   deploy:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
