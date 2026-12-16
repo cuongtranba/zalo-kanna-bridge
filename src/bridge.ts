@@ -10,7 +10,7 @@ import { MESSAGES, type Messages } from "./messages"
 import { adminPreamble, userPreamble } from "./preamble"
 import { createRouter } from "./router"
 import { resolveSender } from "./roles"
-import type { BridgeStore } from "./state"
+import type { BridgeStore, WaitingRecord } from "./state"
 import { SECRET_HEADER, TEXT_EVENT, isKnownEvent, parseUpdate, verifySecret, type ZaloApi, type ZaloMessage, type ZaloUpdate } from "./zalo"
 
 export type { Logger } from "./log"
@@ -144,6 +144,16 @@ function conversationKey(chatId: string, fromId: string): string {
   return `${chatId}:${fromId}`
 }
 
+function fromRecord(convKey: string, record: WaitingRecord): WaitingConversation {
+  const { cursor, chatType, ...rest } = record
+  return { ...rest, chatType: chatKind(chatType), convKey, cursor }
+}
+
+function toRecord(target: WaitingConversation): WaitingRecord {
+  const { convKey: _convKey, cursor, ...rest } = target
+  return { ...rest, ...(cursor === undefined ? {} : { cursor }) }
+}
+
 export function createBridge(deps: BridgeDeps): Bridge {
   const { config, kanna, zalo, store } = deps
   const log = deps.log ?? consoleLogger
@@ -156,7 +166,6 @@ export function createBridge(deps: BridgeDeps): Bridge {
   const pending = new Set<Promise<void>>()
   const tails = new Map<string, Promise<void>>()
   const seenMessageIds = new Set<string>()
-  const waiting = new Map<string, WaitingConversation>()
 
   function rememberMessage(messageId: string): boolean {
     if (seenMessageIds.has(messageId)) return false
@@ -339,7 +348,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
   function isIdle(convKey: string): boolean {
     const idleAfterMs = config.sessionIdleMinutes * MINUTE_MS
-    if (idleAfterMs === 0 || waiting.has(convKey)) return false
+    if (idleAfterMs === 0 || store.getWaiting(convKey) !== undefined) return false
     const lastActiveAt = store.getConversation(convKey)?.lastActiveAt
     return lastActiveAt !== undefined && now() - lastActiveAt >= idleAfterMs
   }
@@ -376,7 +385,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     } catch (error) {
       log.error(`could not list pending Kanna requests: ${errorMessage(error)}`)
     }
-    waiting.set(who.convKey, { ...who, kannaChatId: wait.kannaChatId, cursor: wait.cursor })
+    await remember(
+      "waiting request",
+      store.setWaiting(who.convKey, toRecord({ ...who, kannaChatId: wait.kannaChatId, cursor: wait.cursor })),
+    )
     if (who.role === "superadmin") return joinParagraphs([details || messages.waitingGeneric, messages.waitingForYou])
     await notifyAdmins(who, details)
     return messages.waitingForAdmin
@@ -408,7 +420,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     let text = await applyDirectives(who, turn.text, turn.directives)
     if (turn.waiting === undefined) {
-      waiting.delete(who.convKey)
+      await remember("waiting request", store.deleteWaiting(who.convKey))
     } else {
       text = joinParagraphs([text, await waitingNotice(who, turn.waiting)])
     }
@@ -461,8 +473,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
     await deliver(who, turn, progress)
   }
 
-  function resumeAfterDecision(target: WaitingConversation): void {
-    waiting.delete(target.convKey)
+  async function resumeAfterDecision(target: WaitingConversation): Promise<void> {
+    await remember("waiting request", store.deleteWaiting(target.convKey))
     enqueue(target.convKey, () =>
       followAndDeliver(target, { ack: false }, (progress) =>
         followTurn(
@@ -483,9 +495,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
   async function decide(who: Participant, name: "approve" | "deny" | "answer", rest: string): Promise<string> {
     const [first = ""] = rest.split(/\s+/)
-    const named = first === "" ? undefined : [...waiting.values()].find((w) => w.role === "user" && w.fromId === first)
+    const namedEntry =
+      first === "" ? undefined : store.listWaiting().find(([, w]) => w.role === "user" && w.fromId === first)
+    const named = namedEntry === undefined ? undefined : fromRecord(...namedEntry)
     const remaining = named === undefined ? rest : rest.slice(first.length).trim()
-    let target = named ?? waiting.get(who.convKey)
+    const own = store.getWaiting(who.convKey)
+    let target = named ?? (own === undefined ? undefined : fromRecord(who.convKey, own))
     if (target === undefined) {
       const stored = store.getConversation(who.convKey)
       if (stored === undefined) return messages.nothingWaiting
@@ -503,7 +518,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     const resolved = await resolvePending(kanna, messages, target.kannaChatId, decision)
     if (!resolved.ok) return resolved.error
-    resumeAfterDecision(target)
+    await resumeAfterDecision(target)
     return messages.waitingForReply(resolved.value)
   }
 
@@ -537,14 +552,14 @@ export function createBridge(deps: BridgeDeps): Bridge {
       }
       case "new":
         await store.deleteConversation(who.convKey)
-        waiting.delete(who.convKey)
+        await store.deleteWaiting(who.convKey)
         return messages.newConversation
       case "dir":
         if (command.rest === "") return messages.currentDir(admin.describeDir(who.fromId))
         return (await admin.setDir(who.fromId, command.rest)).text
       case "auto":
         await store.deleteConversation(who.convKey)
-        waiting.delete(who.convKey)
+        await store.deleteWaiting(who.convKey)
         return (await admin.clearDir(who.fromId)).text
       case "assign": {
         const [userId = ""] = command.rest.split(/\s+/)

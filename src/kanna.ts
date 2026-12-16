@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js"
 import {
   arrayField,
   booleanField,
@@ -93,6 +94,8 @@ export interface KannaApi {
 export interface KannaMcpOptions {
   url: string
   password: string
+  /** Validates tool output schemas. Defaults to the SDK's Ajv validator, which Workers cannot run. */
+  jsonSchemaValidator?: jsonSchemaValidator
 }
 
 const REQUEST_TIMEOUT_SLACK_MS = 30_000
@@ -223,7 +226,10 @@ export function createKannaMcpApi(options: KannaMcpOptions): KannaApi {
   let connecting: Promise<Client> | undefined
 
   function connect(): Promise<Client> {
-    const client = new Client({ name: "zalo-kanna-bridge", version: "0.1.0" })
+    const client = new Client(
+      { name: "zalo-kanna-bridge", version: "0.1.0" },
+      options.jsonSchemaValidator === undefined ? undefined : { jsonSchemaValidator: options.jsonSchemaValidator },
+    )
     const transport = new StreamableHTTPClientTransport(new URL(options.url), {
       requestInit: { headers: { Authorization: `Bearer ${options.password}` } },
     })
