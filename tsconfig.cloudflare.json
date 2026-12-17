@@ -17,6 +17,6 @@
     "noEmit": true
   },
   "include": [
-    "."
+    "src/hosts/cloudflare-worker.ts"
   ]
 }

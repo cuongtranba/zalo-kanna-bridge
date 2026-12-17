@@ -6,9 +6,9 @@
   "description": "Bridge Zalo Bot Platform messages to Kanna's remote MCP server",
   "license": "MIT",
   "scripts": {
-    "start": "bun run src/main.ts",
+    "start": "bun run src/hosts/bun.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p cloudflare",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.cloudflare.json",
     "set-webhook": "bun run scripts/set-webhook.ts",
     "cf:deploy": "wrangler deploy --durable-objects-code-update-mode immediate"
   },

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ConfigError, parseConfig } from "./index"
+import { CONFIG_VARS, ConfigError, parseConfig } from "./index"
 
 const validEnv = {
   ZALO_BOT_TOKEN: "test-token-123",
@@ -46,4 +46,33 @@ test("SESSION_IDLE_MINUTES defaults to 30, accepts 0 to disable and refuses valu
   expect(parseConfig({ ...validEnv, SESSION_IDLE_MINUTES: "0" }).sessionIdleMinutes).toBe(0)
   expect(() => parseConfig({ ...validEnv, SESSION_IDLE_MINUTES: "10081" })).toThrow(/SESSION_IDLE_MINUTES/)
   expect(() => parseConfig({ ...validEnv, SESSION_IDLE_MINUTES: "-1" })).toThrow(/SESSION_IDLE_MINUTES/)
+})
+
+test("every variable parseConfig reads is in CONFIG_VARS, so the Cloudflare Worker passes it on", () => {
+  const read = new Set<string>()
+  const env = new Proxy({} as Record<string, string | undefined>, {
+    get(_target, name) {
+      if (typeof name === "string") read.add(name)
+      return undefined
+    },
+  })
+  expect(() => parseConfig(env)).toThrow(ConfigError)
+  const complete = {
+    ZALO_BOT_TOKEN: "t",
+    ZALO_WEBHOOK_SECRET: "secret-123",
+    KANNA_MCP_URL: "https://kanna.example.com/mcp",
+    KANNA_PASSWORD: "p",
+    ZALO_SUPERADMIN_IDS: "1",
+    KANNA_DEFAULT_DIR: "~/x",
+  }
+  const tracked = new Proxy(complete as Record<string, string | undefined>, {
+    get(target, name) {
+      if (typeof name === "string") read.add(name)
+      return typeof name === "string" ? target[name] : undefined
+    },
+  })
+  parseConfig(tracked)
+
+  const listed: ReadonlySet<string> = new Set(CONFIG_VARS)
+  expect([...read].filter((name) => !listed.has(name))).toEqual([])
 })
