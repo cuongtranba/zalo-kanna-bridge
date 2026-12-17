@@ -8,7 +8,7 @@
   "scripts": {
     "start": "bun run src/main.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p cloudflare",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p cloudflare",
     "set-webhook": "bun run scripts/set-webhook.ts",
     "cf:deploy": "wrangler deploy --durable-objects-code-update-mode immediate"
   },

@@ -3,8 +3,6 @@
   "name": "zalo-kanna-bridge",
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-12-04",
-  // node:crypto and node:path, used by the bridge code in src/.
-  "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
   // No cron: an empty list removes the old container keep-alive; leaving "triggers" out would keep it.
   "triggers": { "crons": [] },

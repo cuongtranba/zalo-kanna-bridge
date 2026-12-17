@@ -674,7 +674,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         return new Response("method not allowed", { status: 405, headers: { Allow: "POST" } })
       }
       const presentedSecret = request.headers.get(SECRET_HEADER)
-      if (!verifySecret(presentedSecret, config.webhookSecret)) {
+      if (!(await verifySecret(presentedSecret, config.webhookSecret))) {
         const reason = presentedSecret === null ? "missing" : `wrong (length ${presentedSecret.length})`
         const agent = request.headers.get("user-agent") ?? "none"
         log.info(`rejected webhook: ${SECRET_HEADER} ${reason}; user-agent ${agent}`)

@@ -1,0 +1,18 @@
+{
+  // The bridge core must run on any host (Bun, Node, Cloudflare Workers), so it is compiled with
+  // web-standard APIs only: a Node or Bun import in src/core fails this check.
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ESNext", "WebWorker"],
+    "types": [],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src/core"]
+}
