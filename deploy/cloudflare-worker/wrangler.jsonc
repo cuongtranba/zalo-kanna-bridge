@@ -1,7 +1,7 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
+  "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "zalo-kanna-bridge",
-  "main": "src/hosts/cloudflare-worker.ts",
+  "main": "../../src/hosts/cloudflare-worker.ts",
   "compatibility_date": "2026-12-04",
   "observability": { "enabled": true },
   // No cron: an empty list removes the old container keep-alive; leaving "triggers" out would keep it.

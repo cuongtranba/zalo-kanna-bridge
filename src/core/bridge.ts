@@ -10,8 +10,8 @@ import { MESSAGES, type Messages } from "./messages"
 import { adminPreamble, userPreamble } from "./preamble"
 import { createRouter } from "./router"
 import { resolveSender } from "./roles"
-import type { BridgeStore, WaitingRecord } from "./state"
-import { SECRET_HEADER, TEXT_EVENT, isKnownEvent, parseUpdate, verifySecret, type ZaloApi, type ZaloMessage, type ZaloUpdate } from "./zalo"
+import { InvalidStateError, type BridgeStore, type WaitingRecord } from "./state"
+import { SECRET_HEADER, TEXT_EVENT, isKnownEvent, parseUpdate, secretsMatch, verifySecret, type ZaloApi, type ZaloMessage, type ZaloUpdate } from "./zalo"
 
 export type { Logger } from "./log"
 
@@ -31,6 +31,7 @@ export type BridgeConfig = Pick<
   | "routerEnabled"
   | "routerModel"
   | "routerTimeoutSeconds"
+  | "adminToken"
 > & { botDisplayName?: string | undefined }
 
 export interface Scheduler {
@@ -663,11 +664,39 @@ export function createBridge(deps: BridgeDeps): Bridge {
     enqueue(conversationKey(message.chatId, message.fromId), () => handleMessage(update))
   }
 
+  /** GET and PUT the whole state document, to move it between deployments. */
+  async function handleAdminState(request: Request, adminToken: string): Promise<Response> {
+    const authorization = request.headers.get("authorization")
+    const presented = authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : null
+    if (presented === null || !(await secretsMatch(presented, adminToken))) {
+      log.info(`rejected ${request.method} /admin/state: ${presented === null ? "no bearer token" : "wrong token"}`)
+      return new Response("forbidden", { status: 403 })
+    }
+    if (request.method === "GET") {
+      return new Response(store.exportDocument(), { headers: { "content-type": "application/json" } })
+    }
+    if (request.method !== "PUT") {
+      return new Response("method not allowed", { status: 405, headers: { Allow: "GET, PUT" } })
+    }
+    try {
+      await store.importDocument(await request.text())
+    } catch (error) {
+      if (error instanceof InvalidStateError) return new Response(error.message, { status: 400 })
+      log.error(`imported state could not be saved: ${errorMessage(error)}`)
+      return new Response("state could not be saved", { status: 500 })
+    }
+    log.info(`state replaced through /admin/state: ${store.listUsers().length} user(s)`)
+    return new Response(null, { status: 204 })
+  }
+
   return {
     async fetch(request) {
       const { pathname } = new URL(request.url)
       if (pathname === "/healthz" && (request.method === "GET" || request.method === "HEAD")) {
         return new Response("ok")
+      }
+      if (pathname === "/admin/state" && config.adminToken !== undefined) {
+        return handleAdminState(request, config.adminToken)
       }
       if (pathname !== config.webhookPath) return new Response("not found", { status: 404 })
       if (request.method !== "POST") {

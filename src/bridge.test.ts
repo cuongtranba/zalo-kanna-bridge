@@ -209,6 +209,7 @@ interface BridgeOptions {
   ack?: boolean
   idleMinutes?: number
   router?: boolean
+  adminToken?: string
 }
 
 function newBridge(kanna: KannaApi, zalo: ZaloApi, stateFile: string, options: BridgeOptions = {}): Bridge {
@@ -229,6 +230,7 @@ function newBridge(kanna: KannaApi, zalo: ZaloApi, stateFile: string, options: B
       routerModel: "haiku",
       routerTimeoutSeconds: 60,
       botDisplayName: BOT_NAME,
+      adminToken: options.adminToken,
     },
     kanna,
     zalo,
@@ -1088,4 +1090,61 @@ test("with the router disabled a superadmin's session opens in the default direc
 
   expect(routerSends(kanna)).toEqual([])
   expect(sessionSends(kanna).map((send) => send.projectId)).toEqual([`project:${DEFAULT_DIR}`])
+})
+
+const ADMIN_TOKEN = "admin-token-0123456789"
+
+function adminState(bridge: Bridge, method: "GET" | "PUT", token: string | null, body?: string): Promise<Response> {
+  const headers: Record<string, string> = {}
+  if (token !== null) headers.Authorization = `Bearer ${token}`
+  return bridge.fetch(new Request("http://bridge.test/admin/state", { method, headers, body }))
+}
+
+test("/admin/state does not exist when ADMIN_TOKEN is unset", async () => {
+  const bridge = newBridge(createFakeKanna(), createFakeZalo(), await newStateFile())
+
+  expect((await adminState(bridge, "GET", ADMIN_TOKEN)).status).toBe(404)
+  expect((await adminState(bridge, "PUT", ADMIN_TOKEN, '{"version":2}')).status).toBe(404)
+})
+
+test("/admin/state refuses a wrong or missing token and leaves the state alone", async () => {
+  const bridge = newBridge(createFakeKanna(), createFakeZalo(), await newStateFile(), { adminToken: ADMIN_TOKEN })
+  await assign(bridge, USER_A, "~/Kanna/alice")
+  const before = await (await adminState(bridge, "GET", ADMIN_TOKEN)).text()
+
+  expect((await adminState(bridge, "GET", "not-the-admin-token")).status).toBe(403)
+  expect((await adminState(bridge, "GET", null)).status).toBe(403)
+  expect((await adminState(bridge, "PUT", SECRET, '{"version":2}')).status).toBe(403)
+
+  expect(before).toContain(USER_A)
+  expect(await (await adminState(bridge, "GET", ADMIN_TOKEN)).text()).toBe(before)
+})
+
+test("an invalid state document is refused with 400 and changes nothing", async () => {
+  const bridge = newBridge(createFakeKanna(), createFakeZalo(), await newStateFile(), { adminToken: ADMIN_TOKEN })
+  await assign(bridge, USER_A, "~/Kanna/alice")
+  const before = await (await adminState(bridge, "GET", ADMIN_TOKEN)).text()
+
+  for (const body of ["not json", "[]", '{"users":{}}', '{"version":1,"chats":{}}']) {
+    expect((await adminState(bridge, "PUT", ADMIN_TOKEN, body)).status).toBe(400)
+  }
+
+  expect(await (await adminState(bridge, "GET", ADMIN_TOKEN)).text()).toBe(before)
+})
+
+test("state put into another bridge is served and used by it after a restart", async () => {
+  const kanna = createFakeKanna()
+  const zalo = createFakeZalo()
+  const oldBridge = newBridge(kanna, zalo, await newStateFile(), { adminToken: ADMIN_TOKEN })
+  await assign(oldBridge, USER_A, "~/Kanna/alice")
+  const exported = await (await adminState(oldBridge, "GET", ADMIN_TOKEN)).text()
+
+  const newStateFilePath = await newStateFile()
+  const newBridgeInstance = newBridge(kanna, zalo, newStateFilePath, { adminToken: ADMIN_TOKEN })
+  expect((await adminState(newBridgeInstance, "PUT", ADMIN_TOKEN, exported)).status).toBe(204)
+  const restarted = newBridge(kanna, zalo, newStateFilePath, { adminToken: ADMIN_TOKEN })
+
+  expect(await (await adminState(restarted, "GET", ADMIN_TOKEN)).text()).toBe(exported)
+  await say(restarted, { fromId: USER_A, displayName: "Alice", chatId: "user-chat", text: "hello from the new host" })
+  expect(textsTo(zalo, "user-chat")).toEqual(["echo: hello from the new host"])
 })

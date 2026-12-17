@@ -1,0 +1,19 @@
+# Dokploy target: a Compose service whose compose path is deploy/dokploy/compose.yaml.
+# Dokploy writes the service's Environment tab to .env next to this file; give the domain port 3000.
+# State lives on the bridge-data volume, so redeploys keep users and conversations.
+services:
+  bridge:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - bridge-data:/app/data
+    restart: unless-stopped
+    expose:
+      - "3000"
+
+volumes:
+  bridge-data:

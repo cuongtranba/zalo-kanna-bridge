@@ -1,3 +1,4 @@
+# Build from the repository root: docker build -f deploy/docker/Dockerfile .
 FROM oven/bun:1-slim
 
 WORKDIR /app

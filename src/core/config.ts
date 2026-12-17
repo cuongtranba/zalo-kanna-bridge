@@ -24,6 +24,8 @@ export interface Config {
   routerModel: string
   routerTimeoutSeconds: number
   language: Language
+  /** Unlocks GET/PUT /admin/state; the endpoint does not exist when unset. */
+  adminToken?: string
 }
 
 export type Env = Readonly<Record<string, string | undefined>>
@@ -67,6 +69,7 @@ export const CONFIG_VARS = [
   "ROUTER_MODEL",
   "ROUTER_TIMEOUT_SECONDS",
   "BRIDGE_LANGUAGE",
+  "ADMIN_TOKEN",
 ] as const
 
 const DIR_HINT = "must be an absolute path (/...) or start with ~/"
@@ -181,6 +184,13 @@ export function parseConfig(env: Env): Config {
     problems.push("STATE_URL must be a valid URL")
   }
 
+  const adminToken = present(env, "ADMIN_TOKEN")
+  if (adminToken !== undefined && adminToken.length < 16) problems.push("ADMIN_TOKEN must be at least 16 characters")
+  // Zalo sends the webhook secret with every update, so it must never also unlock the state.
+  if (adminToken !== undefined && adminToken === webhookSecret) {
+    problems.push("ADMIN_TOKEN must differ from ZALO_WEBHOOK_SECRET")
+  }
+
   const webhookPath = present(env, "WEBHOOK_PATH") ?? "/zalo/webhook"
   if (!webhookPath.startsWith("/")) {
     problems.push("WEBHOOK_PATH must start with /")
@@ -212,5 +222,6 @@ export function parseConfig(env: Env): Config {
     routerModel,
     routerTimeoutSeconds,
     language: bridgeLanguage,
+    adminToken,
   }
 }
