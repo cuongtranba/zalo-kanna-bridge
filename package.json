@@ -12,7 +12,9 @@
     "set-webhook": "bun run scripts/set-webhook.ts",
     "state": "bun run scripts/state.ts",
     "dev:cloudflare-worker": "wrangler dev -c deploy/cloudflare-worker/wrangler.jsonc",
-    "deploy:cloudflare-worker": "wrangler deploy -c deploy/cloudflare-worker/wrangler.jsonc --durable-objects-code-update-mode immediate"
+    "deploy:cloudflare-worker": "wrangler deploy -c deploy/cloudflare-worker/wrangler.jsonc --durable-objects-code-update-mode immediate",
+    "deploy:dokploy": "bun run scripts/deploy-dokploy.ts",
+    "smoke": "bun run scripts/smoke.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1"
