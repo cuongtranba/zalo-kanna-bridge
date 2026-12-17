@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "zalo-kanna-bridge",
-  "main": "cloudflare/worker.ts",
+  "main": "src/hosts/cloudflare-worker.ts",
   "compatibility_date": "2026-12-04",
   "observability": { "enabled": true },
   // No cron: an empty list removes the old container keep-alive; leaving "triggers" out would keep it.
@@ -19,5 +19,5 @@
     { "tag": "v2", "renamed_classes": [{ "from": "BridgeContainer", "to": "BridgeRuntime" }] }
   ]
   // Settings are set as secrets with `wrangler secret put` / `wrangler secret bulk`, so they are
-  // never in this file; the Worker passes the BRIDGE_VARS listed in cloudflare/worker.ts to the bridge.
+  // never in this file; the Worker passes the CONFIG_VARS listed in src/core/config.ts to the bridge.
 }

@@ -44,6 +44,31 @@ const RENAMED_VARS = [
   { old: "KANNA_PROJECT_ID", replacement: "KANNA_DEFAULT_DIR" },
 ] as const
 
+/**
+ * Every environment variable parseConfig reads, including the replaced names it reports. Hosts
+ * that cannot hand over their whole environment (a Cloudflare Worker's env holds bindings too)
+ * copy exactly these.
+ */
+export const CONFIG_VARS = [
+  ...REQUIRED_VARS,
+  ...RENAMED_VARS.map(({ old }) => old),
+  "ZALO_USER_DIR_ROOT",
+  "PORT",
+  "WEBHOOK_PATH",
+  "STATE_FILE",
+  "STATE_URL",
+  "KANNA_TURN_DEADLINE_SECONDS",
+  "PROGRESS_POLL_SECONDS",
+  "PROGRESS_UPDATE_SECONDS",
+  "PROGRESS_TYPING_SECONDS",
+  "PROGRESS_ACK",
+  "SESSION_IDLE_MINUTES",
+  "ROUTER_ENABLED",
+  "ROUTER_MODEL",
+  "ROUTER_TIMEOUT_SECONDS",
+  "BRIDGE_LANGUAGE",
+] as const
+
 const DIR_HINT = "must be an absolute path (/...) or start with ~/"
 
 function present(env: Env, name: string): string | undefined {

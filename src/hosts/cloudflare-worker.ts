@@ -1,11 +1,13 @@
 import { DurableObject } from "cloudflare:workers"
-import { createBridge, type Bridge } from "../src/core/bridge"
-import { parseConfig } from "../src/core/config"
-import { errorMessage } from "../src/core/json"
-import { createKannaMcpApi } from "../src/core/kanna"
-import { messagesFor } from "../src/core/messages"
-import { createHttpStore } from "../src/core/state"
-import { createZaloApi, fetchBotDisplayName } from "../src/core/zalo"
+import { startBridge } from "../core/app"
+import type { Bridge } from "../core/bridge"
+import { CONFIG_VARS } from "../core/config"
+import { errorMessage } from "../core/json"
+import { httpStateDocument } from "../core/state"
+
+// Cloudflare Workers: the bridge runs inside the BridgeRuntime Durable Object; state lives in the
+// StateStore Durable Object. These class names and their bindings are fixed (see
+// docs/plans/2026-12-17-deployment-targets.md): changing them needs a migration.
 
 interface Env {
   BRIDGE: DurableObjectNamespace<BridgeRuntime>
@@ -18,31 +20,10 @@ const BRIDGE_NAME = "main"
 const STATE_URL = "http://state.internal/state"
 const STATE_KEY = "state.json"
 
-/** Variables the bridge reads (see src/config.ts) that are copied from the Worker's vars and secrets. */
-const BRIDGE_VARS = [
-  "ZALO_BOT_TOKEN",
-  "ZALO_WEBHOOK_SECRET",
-  "KANNA_MCP_URL",
-  "KANNA_PASSWORD",
-  "ZALO_SUPERADMIN_IDS",
-  "KANNA_DEFAULT_DIR",
-  "ZALO_USER_DIR_ROOT",
-  "WEBHOOK_PATH",
-  "KANNA_TURN_DEADLINE_SECONDS",
-  "PROGRESS_POLL_SECONDS",
-  "PROGRESS_UPDATE_SECONDS",
-  "PROGRESS_TYPING_SECONDS",
-  "PROGRESS_ACK",
-  "SESSION_IDLE_MINUTES",
-  "ROUTER_ENABLED",
-  "ROUTER_MODEL",
-  "ROUTER_TIMEOUT_SECONDS",
-  "BRIDGE_LANGUAGE",
-] as const
-
+/** The bridge's settings: the Worker's vars and secrets named in CONFIG_VARS. */
 function bridgeEnv(env: Env): Record<string, string> {
   const vars: Record<string, string> = {}
-  for (const name of BRIDGE_VARS) {
+  for (const name of CONFIG_VARS) {
     const value = env[name]
     if (typeof value === "string" && value !== "") vars[name] = value
   }
@@ -72,23 +53,11 @@ export class BridgeRuntime extends DurableObject<Env> {
   private bridge: Promise<Bridge> | undefined
 
   private async create(): Promise<Bridge> {
-    const config = parseConfig(bridgeEnv(this.env))
-    let botDisplayName: string | undefined
-    try {
-      botDisplayName = await fetchBotDisplayName({ token: config.zaloBotToken })
-    } catch (error) {
-      console.warn(`could not read the bot name via getMe; @mentions will not be stripped: ${errorMessage(error)}`)
-    }
     const state = this.env.STATE.getByName(BRIDGE_NAME)
-    const store = await createHttpStore(STATE_URL, undefined, (url, init) => state.fetch(new Request(url, init)))
-    console.log(`zalo-kanna-bridge started; bot name ${botDisplayName ?? "unknown"}; ${config.superadminIds.size} superadmin(s)`)
-    return createBridge({
-      config: { ...config, botDisplayName },
-      kanna: createKannaMcpApi({ url: config.kannaMcpUrl, password: config.kannaPassword }),
-      zalo: createZaloApi({ token: config.zaloBotToken }),
-      store,
-      messages: messagesFor(config.language),
+    const started = await startBridge(bridgeEnv(this.env), {
+      state: () => httpStateDocument(STATE_URL, (url, init) => state.fetch(new Request(url, init))),
     })
+    return started.bridge
   }
 
   private ready(): Promise<Bridge> {

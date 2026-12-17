@@ -95,7 +95,7 @@ The image runs as the non-root `bun` user, stores state in `/app/data/state.json
 
 ## Deploy to Cloudflare Workers
 
-`wrangler.jsonc` and `cloudflare/worker.ts` run the bridge code itself in a Worker with two Durable Objects. There is no container and no cron trigger, so at this bridge's traffic it stays inside the usage the Workers Paid plan includes:
+`wrangler.jsonc` and `src/hosts/cloudflare-worker.ts` run the bridge code itself in a Worker with two Durable Objects. There is no container and no cron trigger, so at this bridge's traffic it stays inside the usage the Workers Paid plan includes:
 
 - The Worker forwards every request to one `BridgeRuntime` Durable Object, which runs the bridge. There is only ever one instance, because the bridge follows in-flight turns in memory.
 - A webhook is answered at once. The Kanna turn it started keeps running in the object: its pending calls to Kanna and Zalo keep the object in memory (compatibility date 2026-10-01 or later; each call for up to 15 minutes, and the bridge makes a new one at least every `PROGRESS_POLL_SECONDS`).
