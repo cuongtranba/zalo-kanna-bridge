@@ -30,7 +30,7 @@ sequenceDiagram
 - Kanna started with a password and **Remote MCP enabled**, reachable from the bridge (for example `https://kanna.example.com/mcp`).
 - A Zalo bot token from **Zalo Bot Creator**.
 - A public HTTPS URL for the webhook (Zalo refuses plain HTTP).
-- [Bun](https://bun.sh) 1.x, or Docker.
+- One place to run it: [Bun](https://bun.sh) 1.x, Docker (for example on Dokploy), or a Cloudflare account on the Workers Paid plan.
 
 ## Configuration
 
@@ -114,6 +114,20 @@ Then register `https://zalo-kanna-bridge.<your-subdomain>.workers.dev/zalo/webho
 After that, every push to `main` that passes CI is deployed by the `deploy` job in `.github/workflows/ci.yml`. It needs the repository secret `CLOUDFLARE_API_TOKEN`, an API token with Workers Scripts Write and Account Settings Read on the account, and the repository variable `CLOUDFLARE_ACCOUNT_ID`. `cf:deploy` updates the Durable Object code immediately, which ends any turn in flight, as a redeploy on Docker would.
 
 To try the Worker locally, `bunx wrangler dev --env-file .env` runs it with local Durable Objects.
+
+### Operating the Cloudflare deployment
+
+- **Check a deploy.** `curl https://zalo-kanna-bridge.<your-subdomain>.workers.dev/healthz` answers `ok`, and a `POST` to the webhook path without the secret answers `403`.
+- **Logs.** In the dashboard, open the Worker and then Observability, or run `bunx wrangler tail`. `zalo-kanna-bridge started; …` is logged on every cold start; that is normal after the object has been idle. The trace of a webhook request lasts as long as the turn it started (about 25 seconds for a one-line answer), because the turn runs inside that request.
+- **Cost.** A short turn measured about 3 GB-s of Durable Object duration, and an idle bridge costs nothing. The Workers Paid plan includes 400,000 GB-s a month.
+- **Rolling back.** `bunx wrangler rollback` returns to the previous Worker version. Reverting a commit on `main` redeploys through CI. Neither undoes a Durable Object migration.
+
+Rules for changing `wrangler.jsonc`, learned the hard way:
+
+- Migrations are append-only. Never edit or remove a tag that has been deployed.
+- Never `deleted_classes` a class that a binding still points at: Cloudflare rejects the deploy (code 10061). Rename it instead, as migration `v2` does.
+- Keep `"triggers": { "crons": [] }`. Without the key, `wrangler deploy` leaves the crons already deployed in place.
+- A container instance keeps running, and billing, after its container application is deleted, until its inactivity timeout runs out.
 
 ## Register the webhook
 
@@ -241,7 +255,7 @@ Supported actions are `assign {userId, dir}`, `unassign {userId}` and `set_dir {
 - Updates arrive by webhook only; `getUpdates` polling is not used.
 - A `ZALO_BRIDGE_ACTION` line is only recognised when it arrives whole inside one piece of Kanna text; a line split across two pieces would not be stripped.
 - Replies are plain text; Zalo markdown or HTML rendering is not used.
-- State (conversations, users, assignments, who messaged the bot) lives in a single JSON file, so run one instance. An old version 1 state file is migrated on start; its conversations are dropped, so each person starts a fresh Kanna chat.
+- State (conversations, users, assignments, waiting turns, who messaged the bot) lives in a single JSON document (a file, a URL or, on Cloudflare, a Durable Object), so run one instance. An old version 1 state file is migrated on start; its conversations are dropped, so each person starts a fresh Kanna chat.
 - Admin notifications about a waiting user go to each superadmin's most recent private chat with the bot, so a superadmin who has only used groups is not notified.
 
 ## Development
