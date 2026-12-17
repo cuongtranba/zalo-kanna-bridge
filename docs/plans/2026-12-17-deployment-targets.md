@@ -1,6 +1,6 @@
 # Plan: deployment targets without code changes
 
-Status: proposed, 2026-12-17. Nothing here is implemented yet.
+Status: approved 2026-12-17 with the decisions below. Nothing here is implemented yet.
 
 ## Goal
 
@@ -11,9 +11,8 @@ Run the same bridge on any of these targets by choosing a folder and a deploy co
 | `dokploy` | The Docker image, from `deploy/dokploy/compose.yaml` | File on a named volume | The server you already pay for |
 | `docker` | The Docker image, `docker run` or any other Docker host | File on a volume | Same |
 | `cloudflare-worker` | The bridge inside a Durable Object (today's production) | `StateStore` Durable Object | Inside the Workers Paid allowance |
-| `cloudflare-container` | The Docker image in a Cloudflare Container | `StateStore` Durable Object | About $6–7/month on top of $5 for an always-on `basic` instance |
 
-Adding a target later (Fly.io, a VPS with systemd, …) should mean a new host entry of a few dozen lines and a new `deploy/` folder, nothing else.
+A Cloudflare Container target is deliberately not kept (decision 1). Adding a target later (a Container again, Fly.io, a VPS with systemd, …) should mean a new host entry of a few dozen lines and a new `deploy/` folder, nothing else.
 
 ## Why the move to Durable Objects took so many changes
 
@@ -41,24 +40,20 @@ flowchart TB
   subgraph hosts["src/hosts: one thin entry per runtime"]
     H1["bun server"]
     H2["cloudflare worker: BridgeRuntime runs the bridge"]
-    H3["cloudflare container: BridgeRuntime starts the bun image"]
   end
   subgraph deploy["deploy/: one folder per target"]
     D1["dokploy: compose.yaml"]
     D2["docker: Dockerfile"]
     D3["cloudflare-worker: wrangler.jsonc"]
-    D4["cloudflare-container: wrangler.jsonc"]
   end
   APP --> B
   H1 --> APP
   H2 --> APP
-  H3 -. "runs image of" .-> H1
   H1 --> S
   H2 --> S
   D1 --> D2
   D2 --> H1
   D3 --> H2
-  D4 --> H3
 ```
 
 ### 1. A runtime-neutral core
@@ -85,11 +80,9 @@ It parses the config, reads the bot name, builds the clients and returns the `Br
 
 `src/hosts/`, one file per runtime, each only: where requests come from, where state lives, how the runtime is kept alive until `bridge.idle()` resolves.
 
-- `bun.ts`: `Bun.serve`, `StateDocument` from `STATE_FILE` or `STATE_URL`, exits on a config error. Used by the `docker`, `dokploy` and `cloudflare-container` targets (the last runs this inside the image).
+- `bun.ts`: `Bun.serve`, `StateDocument` from `STATE_FILE` or `STATE_URL`, exits on a config error. Used by the `docker` and `dokploy` targets.
 - `cloudflare-worker.ts`: the `BridgeRuntime` Durable Object calls `startBridge` with a `StateDocument` over the `StateStore` stub and `ctx.waitUntil(bridge.idle())`.
-- `cloudflare-container.ts`: the `BridgeRuntime` Durable Object starts the image (`lite` or `basic`, a setting) and intercepts `http://state.internal` to `StateStore`, as before #10.
-
-**Both Cloudflare hosts export the same class names, `BridgeRuntime` and `StateStore`, behind the same bindings.** Switching between them is then a code deploy with no migration, which removes the failure behind #11.
+**The Durable Object class names `BridgeRuntime` and `StateStore` and their bindings are fixed from now on**, whatever runs inside them. A future Cloudflare host (a Container again, say) exports the same names, so switching is a code deploy with no migration, which removes the failure behind #11.
 
 ### 4. One folder per target
 
@@ -98,28 +91,35 @@ deploy/
   docker/Dockerfile                 # today's Dockerfile, CMD runs src/hosts/bun.ts
   dokploy/compose.yaml              # image from deploy/docker, volume bridge-data:/app/data, healthcheck, env from Dokploy
   cloudflare-worker/wrangler.jsonc
-  cloudflare-container/wrangler.jsonc
   README.md                         # the table above, and how to switch targets
 ```
 
-`package.json` gets one script per target: `deploy:cloudflare-worker` and `deploy:cloudflare-container` (`wrangler deploy -c …`), and `deploy:dokploy` (calls Dokploy's `compose.deploy`). The two `wrangler.jsonc` files share the Worker name, bindings and the whole `migrations` list, which must stay identical; a CI step compares them so a migration added to one is not forgotten in the other.
+`package.json` gets one script per target: `deploy:cloudflare-worker` (`wrangler deploy -c deploy/cloudflare-worker/wrangler.jsonc`) and `deploy:dokploy` (`scripts/deploy-dokploy.ts`, which calls Dokploy's `compose.deploy` for the compose id in a repository variable and waits for the deployment to finish).
 
 ### 5. CI picks the target
 
-- The `test` job also runs `wrangler deploy --dry-run` for both Cloudflare configs and `docker build -f deploy/docker/Dockerfile`, so a change that breaks any target fails on the pull request rather than on `main`.
-- The `deploy` job reads the repository variable `DEPLOY_TARGET` (`cloudflare-worker`, `cloudflare-container`, `dokploy` or `none`) and runs the matching script.
+- The `test` job also runs `wrangler deploy --dry-run -c deploy/cloudflare-worker/wrangler.jsonc` and `docker build -f deploy/docker/Dockerfile`, so a change that breaks either target fails on the pull request rather than on `main`.
+- The `deploy` job reads the repository variable `DEPLOY_TARGET` (`cloudflare-worker`, `dokploy` or `none`) and runs the matching script. Dokploy needs the repository secret `DOKPLOY_API_KEY` and the variables `DOKPLOY_URL` and `DOKPLOY_COMPOSE_ID`; tests gate it exactly as they gate Cloudflare (decision 2).
 - After every deploy, `scripts/smoke.ts <public URL>` checks `/healthz` and that the webhook without the secret answers `403`, so a broken deploy shows up as a failed job instead of a silent bot.
 
 ### 6. Restart-safe core, written down
 
 Every host may restart the bridge between two webhooks (Durable Object eviction, redeploy, container restart). The rule: what a later webhook needs lives in the store; memory only holds the turns in flight. Waiting turns already follow it. The message dedupe set does not; Zalo retries are rare because the webhook answers at once, and Kanna's `idempotencyKey` already stops a duplicate turn, so the plan keeps it in memory and documents that a restart can let one retried command (not a turn) run twice.
 
+### 7. Moving state: `/admin/state`
+
+So that switching target keeps users, assignments and conversations (decision 3):
+
+- `GET /admin/state` returns the state document; `PUT /admin/state` replaces it. The body is parsed with the same parser as on start; an invalid document is refused with `400` and nothing changes. A valid one replaces the in-memory store and is saved.
+- Both need `Authorization: Bearer <ADMIN_TOKEN>`, compared in constant time. `ADMIN_TOKEN` is its own secret, never the webhook secret. When it is unset the path answers `404`, as if it did not exist.
+- `scripts/state.ts export <url>` and `import <url> <file>` wrap the two calls; they never print the token.
+
 ## Switching targets (runbook to write in deploy/README.md)
 
-1. Copy the state document across (see decision 3) or accept a fresh state: users would have to be assigned again.
+1. Set `ADMIN_TOKEN` on both targets and run `bun run state export <old URL> > state.json`, then `bun run state import <new URL> state.json` once the new target is up. Delete `state.json` afterwards: it holds Zalo ids and chat mappings.
 2. Deploy the new target and run the smoke check against its URL.
 3. Point the Zalo webhook at it: `bun run set-webhook <new URL>`.
-4. Remove the old target. For a Cloudflare Container, expect the instance to run until its inactivity timeout ends.
+4. Remove the old target and unset its `ADMIN_TOKEN`.
 
 ## Phases
 
@@ -129,20 +129,21 @@ Each phase is one pull request that leaves production working and deployable.
 | --- | --- | --- | --- |
 | 1. Portable core | `src/core`, Web Crypto, path helpers, default validator, `StateDocument`, `tsconfig.core.json` | None | `bun run typecheck` (including the core config), `bun test`; `wrangler dev` smoke as in #10; `nodejs_compat` removed from `wrangler.jsonc` |
 | 2. Composition and hosts | `src/app.ts`, `CONFIG_VARS`, `src/hosts/*`; today's `main.ts` and `cloudflare/worker.ts` become hosts | None | Same, plus a local `docker build` and `docker run` against `/healthz` |
-| 3. Deploy folders | `deploy/*`, Dokploy compose file, container host and config, per-target scripts | Adds the `dokploy` and `cloudflare-container` targets | `docker compose -f deploy/dokploy/compose.yaml up` with a scratch `.env` and the smoke script; `wrangler deploy --dry-run` for both Cloudflare configs |
-| 4. CI | Dry-run builds on pull requests, `DEPLOY_TARGET`, post-deploy smoke | Deploy job changes | A pull request run shows all three builds; the next merge deploys `cloudflare-worker` and the smoke step passes |
+| 3. Deploy folders and state moves | `deploy/*`, Dokploy compose file, per-target scripts, `/admin/state` and `scripts/state.ts` | Adds the `dokploy` target and the admin endpoint (off unless `ADMIN_TOKEN` is set) | `docker compose -f deploy/dokploy/compose.yaml up` with a scratch `.env` and the smoke script; export from the local Worker (`wrangler dev`), import into the compose stack, and `/whoami` shows the same assignment |
+| 4. CI | Dry-run builds on pull requests, `DEPLOY_TARGET`, Dokploy deploy script, post-deploy smoke | Deploy job changes | A pull request run shows both builds; the next merge deploys `cloudflare-worker` and the smoke step passes; a manual run with `DEPLOY_TARGET=dokploy` deploys to Dokploy and its smoke step passes |
 | 5. Docs | README "Deploy" section points at `deploy/README.md` with the target table and the switching runbook | None | Read-through |
 
 Tests added along the way, each protecting a promise users rely on:
 
 - State written through each `StateDocument` implementation (file, HTTP) is read back after a restart. The HTTP case exists today (`src/state.test.ts`); the file case is added when it moves.
 - `verifySecret` still accepts the right secret and rejects a wrong, missing or different-length one after the switch to Web Crypto (the security promise in "Security notes").
+- `/admin/state`: absent (`404`) without `ADMIN_TOKEN`, `403` with a wrong token, an invalid document is refused and changes nothing, and a document put into one bridge is what a restarted bridge serves and uses (a user assigned in it can message the bot).
 
-## Decisions needed before phase 3
+## Decisions (2026-12-17)
 
-1. **Keep `cloudflare-container` as a target?** It costs about $6–7 a month more and today's Worker covers the same needs. Recommendation: keep it, since it is the escape hatch if a future feature needs a real process (a binary, a long-lived socket), but do not make it the default.
-2. **How Dokploy deploys.** Either CI calls Dokploy's API after tests pass (one more repository secret), or Dokploy's own GitHub integration redeploys on push. Recommendation: CI, so tests gate every target the same way.
-3. **Moving state between targets.** Today there is no way to read the `StateStore` document from outside. Options: an admin endpoint `GET/PUT /admin/state` behind its own token, or a one-off script per move. Recommendation: the endpoint, behind a separate `ADMIN_TOKEN` that is not the webhook secret, disabled when unset.
+1. **No Cloudflare Container target.** It costs about $6–7 a month more and the Worker covers the same needs. The fixed Durable Object class names keep the door open without maintaining it.
+2. **Dokploy deploys from CI** through its API after the tests pass, so every target is gated the same way.
+3. **State moves through `/admin/state`**, behind its own `ADMIN_TOKEN`, off when the token is unset.
 
 ## Out of scope
 
