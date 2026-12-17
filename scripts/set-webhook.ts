@@ -1,5 +1,5 @@
-import { errorMessage, isJsonObject } from "../src/json"
-import { zaloCall } from "../src/zalo"
+import { errorMessage, isJsonObject } from "../src/core/json"
+import { zaloCall } from "../src/core/zalo"
 
 const url = process.argv[2]
 const token = process.env["ZALO_BOT_TOKEN"]

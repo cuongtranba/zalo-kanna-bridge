@@ -1,12 +1,11 @@
 import { DurableObject } from "cloudflare:workers"
-import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js"
-import { createBridge, type Bridge } from "../src/bridge"
-import { parseConfig } from "../src/config"
-import { errorMessage } from "../src/json"
-import { createKannaMcpApi } from "../src/kanna"
-import { messagesFor } from "../src/messages"
-import { createHttpStore } from "../src/state"
-import { createZaloApi, fetchBotDisplayName } from "../src/zalo"
+import { createBridge, type Bridge } from "../src/core/bridge"
+import { parseConfig } from "../src/core/config"
+import { errorMessage } from "../src/core/json"
+import { createKannaMcpApi } from "../src/core/kanna"
+import { messagesFor } from "../src/core/messages"
+import { createHttpStore } from "../src/core/state"
+import { createZaloApi, fetchBotDisplayName } from "../src/core/zalo"
 
 interface Env {
   BRIDGE: DurableObjectNamespace<BridgeRuntime>
@@ -50,17 +49,6 @@ function bridgeEnv(env: Env): Record<string, string> {
   return vars
 }
 
-/**
- * The bridge reads only the text content of Kanna's tool results, and the SDK's default Ajv
- * validator compiles schemas with `new Function`, which Workers forbid. So output schemas are
- * not checked here.
- */
-const acceptAnyOutput: jsonSchemaValidator = {
-  getValidator<T>(): JsonSchemaValidator<T> {
-    return (input) => ({ valid: true, data: input as T, errorMessage: undefined })
-  },
-}
-
 /** Holds the bridge's state document, so it outlives restarts and redeploys. */
 export class StateStore extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
@@ -96,11 +84,7 @@ export class BridgeRuntime extends DurableObject<Env> {
     console.log(`zalo-kanna-bridge started; bot name ${botDisplayName ?? "unknown"}; ${config.superadminIds.size} superadmin(s)`)
     return createBridge({
       config: { ...config, botDisplayName },
-      kanna: createKannaMcpApi({
-        url: config.kannaMcpUrl,
-        password: config.kannaPassword,
-        jsonSchemaValidator: acceptAnyOutput,
-      }),
+      kanna: createKannaMcpApi({ url: config.kannaMcpUrl, password: config.kannaPassword }),
       zalo: createZaloApi({ token: config.zaloBotToken }),
       store,
       messages: messagesFor(config.language),

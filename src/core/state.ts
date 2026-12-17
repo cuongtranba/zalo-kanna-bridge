@@ -1,6 +1,3 @@
-import { existsSync, readFileSync } from "node:fs"
-import { mkdir, rename, writeFile } from "node:fs/promises"
-import { dirname } from "node:path"
 import { consoleLogger, type Logger } from "./log"
 import { booleanField, isJsonObject, numberField, objectField, parseJson, stringField, type JsonObject } from "./json"
 
@@ -183,38 +180,54 @@ function serialize(data: StateData): string {
   )
 }
 
-export function createFileStore(path: string, log: Logger = consoleLogger): BridgeStore {
-  const text = existsSync(path) ? readFileSync(path, "utf8") : undefined
-  return createStore(parseState(text, `file ${path}`, log), async (serialized) => {
-    const tmp = `${path}.${process.pid}.tmp`
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(tmp, serialized, { mode: 0o600 })
-    await rename(tmp, path)
-  })
+/** Where the state document lives. The core reads it once at start and rewrites it after each change. */
+export interface StateDocument {
+  /** Names the document in errors and logs, e.g. "file ./data/state.json". */
+  readonly source: string
+  /** The saved document, or undefined when there is none yet. */
+  read(): Promise<string | undefined>
+  write(text: string): Promise<void>
+}
+
+/** Builds a store from a document already read; for hosts that can read synchronously. */
+export function storeFromText(
+  text: string | undefined,
+  source: string,
+  write: (text: string) => Promise<void>,
+  log: Logger = consoleLogger,
+): BridgeStore {
+  return createStore(parseState(text, source, log), write)
+}
+
+export async function openStore(document: StateDocument, log: Logger = consoleLogger): Promise<BridgeStore> {
+  return storeFromText(await document.read(), document.source, (text) => document.write(text), log)
 }
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
 /**
- * Keeps the state document at an HTTP URL: GET reads it (404 means no state yet) and PUT
- * replaces it. Used where there is no disk that survives a restart; on Cloudflare, fetchFn
- * reaches the StateStore Durable Object instead of the network.
+ * A state document at an HTTP URL: GET reads it (404 means no state yet) and PUT replaces it.
+ * On Cloudflare, fetchFn reaches the StateStore Durable Object instead of the network.
  */
-export async function createHttpStore(
-  url: string,
-  log: Logger = consoleLogger,
-  fetchFn: FetchFn = fetch,
-): Promise<BridgeStore> {
+export function httpStateDocument(url: string, fetchFn: FetchFn = fetch): StateDocument {
   const source = `at ${new URL(url).origin}`
-  const response = await fetchFn(url)
-  if (response.status !== 404 && !response.ok) {
-    throw new Error(`State ${source} could not be read: HTTP ${response.status}`)
+  return {
+    source,
+    async read() {
+      const response = await fetchFn(url)
+      if (response.status === 404) return undefined
+      if (!response.ok) throw new Error(`State ${source} could not be read: HTTP ${response.status}`)
+      return response.text()
+    },
+    async write(text) {
+      const saved = await fetchFn(url, { method: "PUT", headers: { "content-type": "application/json" }, body: text })
+      if (!saved.ok) throw new Error(`State ${source} could not be saved: HTTP ${saved.status}`)
+    },
   }
-  const text = response.status === 404 ? undefined : await response.text()
-  return createStore(parseState(text, source, log), async (serialized) => {
-    const saved = await fetchFn(url, { method: "PUT", headers: { "content-type": "application/json" }, body: serialized })
-    if (!saved.ok) throw new Error(`State ${source} could not be saved: HTTP ${saved.status}`)
-  })
+}
+
+export function createHttpStore(url: string, log: Logger = consoleLogger, fetchFn: FetchFn = fetch): Promise<BridgeStore> {
+  return openStore(httpStateDocument(url, fetchFn), log)
 }
 
 function createStore(data: StateData, write: (serialized: string) => Promise<void>): BridgeStore {

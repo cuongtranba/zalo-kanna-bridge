@@ -1,10 +1,11 @@
-import { createBridge } from "./bridge"
-import { ConfigError, parseConfig } from "./config"
-import { errorMessage } from "./json"
-import { createKannaMcpApi } from "./kanna"
-import { messagesFor } from "./messages"
-import { createFileStore, createHttpStore } from "./state"
-import { createZaloApi, fetchBotDisplayName } from "./zalo"
+import { createBridge } from "./core/bridge"
+import { ConfigError, parseConfig } from "./core/config"
+import { errorMessage } from "./core/json"
+import { createKannaMcpApi } from "./core/kanna"
+import { messagesFor } from "./core/messages"
+import { createHttpStore } from "./core/state"
+import { createFileStore } from "./hosts/file-state"
+import { createZaloApi, fetchBotDisplayName } from "./core/zalo"
 
 function loadConfig() {
   try {

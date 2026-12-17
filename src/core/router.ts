@@ -1,7 +1,7 @@
-import { basename } from "node:path"
 import { errorMessage, isJsonObject, parseJson, stringField } from "./json"
 import type { KannaApi, KannaProject, KannaResult } from "./kanna"
 import type { Logger } from "./log"
+import { baseName } from "./roles"
 
 export interface RouterConfig {
   routerModel: string
@@ -111,7 +111,7 @@ export function createRouter(deps: RouterDeps): Router {
     log.info(`router fell back to the default directory: ${reason}`)
     const known = projects.find((p) => p.projectId === fallback.projectId)
     return {
-      project: known ?? { projectId: fallback.projectId, title: basename(fallback.dir), localPath: fallback.dir },
+      project: known ?? { projectId: fallback.projectId, title: baseName(fallback.dir), localPath: fallback.dir },
       routed: false,
     }
   }

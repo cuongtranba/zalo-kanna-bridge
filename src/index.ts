@@ -1,10 +1,10 @@
-export { createBridge, realScheduler } from "./bridge"
-export type { Bridge, BridgeConfig, BridgeDeps, Scheduler } from "./bridge"
-export { LANGUAGES, MESSAGES, messagesFor } from "./messages"
-export type { Language, Messages } from "./messages"
-export { ConfigError, parseConfig } from "./config"
-export type { Config, Env } from "./config"
-export { createKannaMcpApi } from "./kanna"
+export { createBridge, realScheduler } from "./core/bridge"
+export type { Bridge, BridgeConfig, BridgeDeps, Scheduler } from "./core/bridge"
+export { LANGUAGES, MESSAGES, messagesFor } from "./core/messages"
+export type { Language, Messages } from "./core/messages"
+export { ConfigError, parseConfig } from "./core/config"
+export type { Config, Env } from "./core/config"
+export { createKannaMcpApi } from "./core/kanna"
 export type {
   ActivityEntry,
   AnswerToolRequestArgs,
@@ -20,9 +20,10 @@ export type {
   SendMessageArgs,
   ToolDecision,
   WaitForChatArgs,
-} from "./kanna"
-export type { Logger } from "./log"
-export { createFileStore, createHttpStore } from "./state"
-export type { AdminRecord, BridgeStore, Conversation, SeenRecord, UserRecord } from "./state"
-export { ZALO_API_BASE_URL, ZALO_MESSAGE_LIMIT, chunkText, createZaloApi, fetchBotDisplayName, verifySecret } from "./zalo"
-export type { ZaloApi, ZaloClientOptions } from "./zalo"
+} from "./core/kanna"
+export type { Logger } from "./core/log"
+export { createHttpStore, httpStateDocument, openStore } from "./core/state"
+export { createFileStore } from "./hosts/file-state"
+export type { AdminRecord, BridgeStore, Conversation, SeenRecord, StateDocument, UserRecord, WaitingRecord } from "./core/state"
+export { ZALO_API_BASE_URL, ZALO_MESSAGE_LIMIT, chunkText, createZaloApi, fetchBotDisplayName, secretsMatch, verifySecret } from "./core/zalo"
+export type { ZaloApi, ZaloClientOptions } from "./core/zalo"

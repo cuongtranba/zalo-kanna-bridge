@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from "node:crypto"
 import {
   errorMessage,
   isJsonObject,
@@ -50,10 +49,19 @@ export function isKnownEvent(eventName: string): boolean {
   return eventName === TEXT_EVENT || NON_TEXT_EVENTS.has(eventName)
 }
 
-export function verifySecret(provided: string | null, expected: string): boolean {
-  const digest = (value: string) => createHash("sha256").update(value).digest()
-  return timingSafeEqual(digest(provided ?? ""), digest(expected))
+async function sha256(value: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))
 }
+
+/** Compares two secrets in constant time: both are hashed first, so length leaks nothing either. */
+export async function secretsMatch(provided: string | null, expected: string): Promise<boolean> {
+  const [a, b] = await Promise.all([sha256(provided ?? ""), sha256(expected)])
+  let difference = 0
+  for (let i = 0; i < a.length; i++) difference |= (a[i] ?? 0) ^ (b[i] ?? 0)
+  return difference === 0
+}
+
+export const verifySecret = secretsMatch
 
 function idField(object: JsonObject, key: string): string | undefined {
   const value = object[key]
