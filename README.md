@@ -59,7 +59,7 @@ All configuration is through environment variables, validated at startup. The br
 | `ROUTER_ENABLED` | no | `true` | Let Kanna pick the project for a superadmin's new session. `true` or `false`. See "Project routing". |
 | `ROUTER_MODEL` | no | `haiku` | Kanna model alias used for the routing question. Any non-empty string Kanna accepts. |
 | `ROUTER_TIMEOUT_SECONDS` | no | `60` | How long to wait for the routing answer (10–300) before falling back to the default directory. |
-| `ADMIN_TOKEN` | no | | Turns on `GET`/`PUT /admin/state` with `Authorization: Bearer <token>`, used to move state to another deployment (see "Moving state"). At least 16 characters and different from `ZALO_WEBHOOK_SECRET`. When unset the path answers `404`. |
+| `ADMIN_TOKEN` | no | | Turns on `GET`/`PUT /admin/state` with `Authorization: Bearer <token>`, used to move state to another deployment (see "Switching targets" in [deploy/README.md](deploy/README.md)). At least 16 characters and different from `ZALO_WEBHOOK_SECRET`. When unset the path answers `404`. |
 
 Copy `.env.example` to `.env` for local use. Never commit it.
 
@@ -81,70 +81,16 @@ ngrok http 3000
 
 Then register the public URL as the webhook (see below).
 
-## Deploy with Docker / Dokploy
+## Deploy
 
-Each deployment target has its own folder under `deploy/`: `deploy/docker/Dockerfile`, `deploy/dokploy/compose.yaml` and `deploy/cloudflare-worker/wrangler.jsonc`. The bridge code is the same for all of them.
+The same code runs on Docker, Dokploy and Cloudflare Workers; each target has a folder under `deploy/`. [deploy/README.md](deploy/README.md) covers setting each one up, how CI deploys to the target in the `DEPLOY_TARGET` repository variable, operating the Cloudflare Worker, and moving state when you switch targets. Production runs on Cloudflare Workers.
+
+The shortest way to run it yourself is Docker:
 
 ```bash
 docker build -f deploy/docker/Dockerfile -t zalo-kanna-bridge .
-docker run -d --name zalo-kanna-bridge \
-  --env-file .env \
-  -p 3000:3000 \
-  -v zalo-kanna-bridge-data:/app/data \
-  zalo-kanna-bridge
+docker run -d --name zalo-kanna-bridge --env-file .env -p 3000:3000 -v zalo-kanna-bridge-data:/app/data zalo-kanna-bridge
 ```
-
-The image runs as the non-root `bun` user, stores state in `/app/data/state.json`, and exposes a `/healthz` health check. **Mount a volume on `/app/data`** or the conversation mapping is lost on every redeploy.
-
-On Dokploy, create a Compose service from this repository with the compose path `deploy/dokploy/compose.yaml`. It builds the same image and keeps state on the `bridge-data` volume. Set the environment variables in the service's Environment tab (Dokploy writes them to `.env` next to the compose file) and point the domain at service `bridge`, port 3000. `docker compose -f deploy/dokploy/compose.yaml up` runs the same stack anywhere, reading `deploy/dokploy/.env`.
-
-## Deploy to Cloudflare Workers
-
-`deploy/cloudflare-worker/wrangler.jsonc` and `src/hosts/cloudflare-worker.ts` run the bridge code itself in a Worker with two Durable Objects. There is no container and no cron trigger, so at this bridge's traffic it stays inside the usage the Workers Paid plan includes:
-
-- The Worker forwards every request to one `BridgeRuntime` Durable Object, which runs the bridge. There is only ever one instance, because the bridge follows in-flight turns in memory.
-- A webhook is answered at once. The Kanna turn it started keeps running in the object: its pending calls to Kanna and Zalo keep the object in memory (compatibility date 2026-10-01 or later; each call for up to 15 minutes, and the bridge makes a new one at least every `PROGRESS_POLL_SECONDS`).
-- Once no turn is running the object leaves memory and stops costing duration. The next webhook starts it again within a second.
-- State, including turns waiting for `/approve`, `/deny` or `/answer`, is kept in the `StateStore` Durable Object, so it survives that and every redeploy.
-
-Set the bridge's environment variables (see the table above, except `PORT`, `STATE_FILE` and `STATE_URL`) as Worker secrets, then deploy:
-
-```bash
-bunx wrangler secret bulk .env -c deploy/cloudflare-worker/wrangler.jsonc   # or: wrangler secret put NAME -c …
-bun run deploy:cloudflare-worker
-```
-
-Then register `https://zalo-kanna-bridge.<your-subdomain>.workers.dev/zalo/webhook` as the webhook.
-
-After that, every push to `main` that passes CI is deployed by the `deploy` job in `.github/workflows/ci.yml` when the repository variable `DEPLOY_TARGET` is `cloudflare-worker`. It needs the repository secret `CLOUDFLARE_API_TOKEN`, an API token with Workers Scripts Write and Account Settings Read on the account, the repository variable `CLOUDFLARE_ACCOUNT_ID`, and the repository variable `PUBLIC_URL` (the Worker's URL), which `bun run smoke` checks after the deploy. `deploy:cloudflare-worker` updates the Durable Object code immediately, which ends any turn in flight, as a redeploy on Docker would.
-
-To try the Worker locally, `bun run dev:cloudflare-worker --env-file .env` runs it with local Durable Objects. Other `wrangler` commands need `-c deploy/cloudflare-worker/wrangler.jsonc` too, or the Worker's name (`bunx wrangler tail zalo-kanna-bridge`).
-
-### Operating the Cloudflare deployment
-
-- **Check a deploy.** `curl https://zalo-kanna-bridge.<your-subdomain>.workers.dev/healthz` answers `ok`, and a `POST` to the webhook path without the secret answers `403`.
-- **Logs.** In the dashboard, open the Worker and then Observability, or run `bunx wrangler tail zalo-kanna-bridge`. `zalo-kanna-bridge started; …` is logged on every cold start; that is normal after the object has been idle. The trace of a webhook request lasts as long as the turn it started (about 25 seconds for a one-line answer), because the turn runs inside that request.
-- **Cost.** A short turn measured about 3 GB-s of Durable Object duration, and an idle bridge costs nothing. The Workers Paid plan includes 400,000 GB-s a month.
-- **Rolling back.** `bunx wrangler rollback --name zalo-kanna-bridge` returns to the previous Worker version. Reverting a commit on `main` redeploys through CI. Neither undoes a Durable Object migration.
-
-Rules for changing `deploy/cloudflare-worker/wrangler.jsonc`, learned the hard way:
-
-- Migrations are append-only. Never edit or remove a tag that has been deployed.
-- Never `deleted_classes` a class that a binding still points at: Cloudflare rejects the deploy (code 10061). Rename it instead, as migration `v2` does.
-- Keep `"triggers": { "crons": [] }`. Without the key, `wrangler deploy` leaves the crons already deployed in place.
-- A container instance keeps running, and billing, after its container application is deleted, until its inactivity timeout runs out.
-
-## Moving state
-
-Users, assignments, conversations and waiting turns live in one state document. To keep them when you move the bridge to another deployment, set `ADMIN_TOKEN` on both, then with that token in your shell's `ADMIN_TOKEN`:
-
-```bash
-bun run state export https://old-host > state.json
-bun run state import https://new-host state.json
-rm state.json   # it holds Zalo ids and chat mappings
-```
-
-The import is refused with `400`, and nothing changes, unless the file is a current state document. Import while nobody is mid-turn: a turn still running writes its own changes afterwards. Then point the Zalo webhook at the new host and unset `ADMIN_TOKEN` again.
 
 ## Register the webhook
 
@@ -278,9 +224,12 @@ Supported actions are `assign {userId, dir}`, `unassign {userId}` and `set_dir {
 ## Development
 
 ```bash
-bun run typecheck
+bun run typecheck   # src, src/core without Node or Bun types, and the Worker host
 bun test
+bun run dev:cloudflare-worker --env-file .env   # the Worker with local Durable Objects
 ```
+
+`src/core` is the bridge itself and uses only web-standard APIs. `src/core/app.ts` assembles it from the environment (`startBridge`), and `src/hosts/` holds one thin entry per runtime. `deploy/` holds one folder per deployment target.
 
 ## License
 
