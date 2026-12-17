@@ -1,6 +1,6 @@
 # Plan: deployment targets without code changes
 
-Status: approved 2026-12-17 with the decisions below. Nothing here is implemented yet.
+Status: approved and implemented 2026-12-17 (#14 to #18) with the decisions below. `deploy/README.md` is the reference for operating the targets; this file records why. The `dokploy` deploy script has not yet run against a real Dokploy Compose service.
 
 ## Goal
 
