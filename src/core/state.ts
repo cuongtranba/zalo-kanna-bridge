@@ -41,6 +41,13 @@ export interface WaitingRecord {
 }
 
 export interface BridgeStore {
+  /** The whole state as a JSON document, in the format it is saved in. */
+  exportDocument(): string
+  /**
+   * Replaces the whole state with a document from exportDocument and saves it. Throws InvalidStateError,
+   * and changes nothing, when the document is not a current state document.
+   */
+  importDocument(text: string): Promise<void>
   getConversation(key: string): Conversation | undefined
   setConversation(key: string, conversation: Conversation): Promise<void>
   deleteConversation(key: string): Promise<void>
@@ -68,6 +75,9 @@ interface StateData {
 }
 
 const STATE_VERSION = 2
+
+/** A state document that cannot be read: not JSON, not an object, or an unsupported version. */
+export class InvalidStateError extends Error {}
 const SEEN_LIMIT = 200
 
 function entries(parent: JsonObject, key: string): [string, JsonObject][] {
@@ -153,11 +163,11 @@ function parseState(text: string | undefined, source: string, log: Logger): Stat
   if (text === undefined) return emptyData()
   const parsed = parseJson(text)
   if (parsed === undefined || !isJsonObject(parsed)) {
-    throw new Error(`State ${source} is not valid JSON; fix or remove it`)
+    throw new InvalidStateError(`State ${source} is not valid JSON; fix or remove it`)
   }
   const version = numberField(parsed, "version") ?? 1
   if (version === STATE_VERSION) return readVersionTwo(parsed)
-  if (version !== 1) throw new Error(`State ${source} has unsupported version ${version}`)
+  if (version !== 1) throw new InvalidStateError(`State ${source} has unsupported version ${version}`)
   const dropped = Object.keys(objectField(parsed, "chats") ?? {}).length
   if (dropped > 0) {
     log.info(`state ${source} is version 1; dropped ${dropped} old conversation(s) while migrating to version 2`)
@@ -230,6 +240,17 @@ export function createHttpStore(url: string, log: Logger = consoleLogger, fetchF
   return openStore(httpStateDocument(url, fetchFn), log)
 }
 
+/** Reads an imported document. Only the current version: an older one would silently load as empty. */
+function parseImport(text: string): StateData {
+  const parsed = parseJson(text)
+  if (parsed === undefined || !isJsonObject(parsed)) throw new InvalidStateError("The state document is not a JSON object")
+  const version = numberField(parsed, "version")
+  if (version !== STATE_VERSION) {
+    throw new InvalidStateError(`The state document has version ${version ?? "none"}; expected ${STATE_VERSION}`)
+  }
+  return readVersionTwo(parsed)
+}
+
 function createStore(data: StateData, write: (serialized: string) => Promise<void>): BridgeStore {
   let writes: Promise<void> = Promise.resolve()
 
@@ -246,6 +267,11 @@ function createStore(data: StateData, write: (serialized: string) => Promise<voi
   }
 
   return {
+    exportDocument: () => serialize(data),
+    importDocument(text) {
+      Object.assign(data, parseImport(text))
+      return enqueuePersist()
+    },
     getConversation: (key) => data.conversations.get(key),
     setConversation(key, conversation) {
       data.conversations.set(key, conversation)

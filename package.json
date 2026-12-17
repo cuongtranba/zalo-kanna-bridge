@@ -10,7 +10,9 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.cloudflare.json",
     "set-webhook": "bun run scripts/set-webhook.ts",
-    "cf:deploy": "wrangler deploy --durable-objects-code-update-mode immediate"
+    "state": "bun run scripts/state.ts",
+    "dev:cloudflare-worker": "wrangler dev -c deploy/cloudflare-worker/wrangler.jsonc",
+    "deploy:cloudflare-worker": "wrangler deploy -c deploy/cloudflare-worker/wrangler.jsonc --durable-objects-code-update-mode immediate"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1"

@@ -76,3 +76,13 @@ test("every variable parseConfig reads is in CONFIG_VARS, so the Cloudflare Work
   const listed: ReadonlySet<string> = new Set(CONFIG_VARS)
   expect([...read].filter((name) => !listed.has(name))).toEqual([])
 })
+
+test("ADMIN_TOKEN must be long and must not be the webhook secret, which Zalo sends with every update", () => {
+  expect(parseConfig(validEnv).adminToken).toBeUndefined()
+  expect(parseConfig({ ...validEnv, ADMIN_TOKEN: "admin-token-0123456789" }).adminToken).toBe("admin-token-0123456789")
+  expect(() => parseConfig({ ...validEnv, ADMIN_TOKEN: "short" })).toThrow(/ADMIN_TOKEN/)
+  const reused = "the-same-secret-for-both"
+  expect(() => parseConfig({ ...validEnv, ZALO_WEBHOOK_SECRET: reused, ADMIN_TOKEN: reused })).toThrow(
+    /ADMIN_TOKEN must differ from ZALO_WEBHOOK_SECRET/,
+  )
+})
