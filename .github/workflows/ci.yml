@@ -3,6 +3,14 @@ name: CI
 on:
   push:
   pull_request:
+  # Deploys main by hand, to the target chosen here or in the DEPLOY_TARGET variable.
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment target ("default" uses the DEPLOY_TARGET repository variable)
+        type: choice
+        options: [default, cloudflare-worker, dokploy]
+        default: default
 
 jobs:
   test:
@@ -13,25 +21,56 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
+      # Every target must still build, so a change that breaks one fails here instead of on main.
+      - name: Cloudflare Worker builds
+        run: bunx wrangler deploy --dry-run -c deploy/cloudflare-worker/wrangler.jsonc --outdir dist/worker
+        env:
+          WRANGLER_SEND_METRICS: "false"
+      - name: Docker image builds (docker and dokploy targets)
+        run: docker build -f deploy/docker/Dockerfile .
 
-  # Deploys every push to main that passes the tests to Cloudflare (see "Deploy to Cloudflare
-  # Workers" in the README). The bridge's Durable Object switches to the new code immediately.
+  # Deploys main to the target in the repository variable DEPLOY_TARGET (cloudflare-worker, dokploy
+  # or none) after the tests pass, then checks PUBLIC_URL from outside. See deploy/README.md.
   deploy:
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      ((inputs.target != 'default' && inputs.target) || vars.DEPLOY_TARGET || 'none') != 'none'
     runs-on: ubuntu-latest
     concurrency:
-      group: deploy-cloudflare
+      group: deploy
       cancel-in-progress: false
     environment:
-      name: cloudflare
-      url: https://zalo-kanna-bridge.bacuongtr.workers.dev
+      name: ${{ ((inputs.target != 'default' && inputs.target) || vars.DEPLOY_TARGET) }}
+      url: ${{ vars.PUBLIC_URL }}
+    env:
+      TARGET: ${{ ((inputs.target != 'default' && inputs.target) || vars.DEPLOY_TARGET) }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - run: bun run deploy:cloudflare-worker
+      - name: Check the target
+        run: |
+          case "$TARGET" in
+            cloudflare-worker|dokploy) ;;
+            *) echo "DEPLOY_TARGET must be cloudflare-worker, dokploy or none, not '$TARGET'"; exit 1 ;;
+          esac
+          if [ -z "${{ vars.PUBLIC_URL }}" ]; then echo "Set the repository variable PUBLIC_URL"; exit 1; fi
+      # Updates the Durable Object code immediately, which ends any turn in flight.
+      - name: Deploy to Cloudflare Workers
+        if: env.TARGET == 'cloudflare-worker'
+        run: bun run deploy:cloudflare-worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
+      - name: Deploy to Dokploy
+        if: env.TARGET == 'dokploy'
+        run: bun run deploy:dokploy
+        env:
+          DOKPLOY_URL: ${{ vars.DOKPLOY_URL }}
+          DOKPLOY_COMPOSE_ID: ${{ vars.DOKPLOY_COMPOSE_ID }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+      - name: Smoke test
+        run: bun run smoke "${{ vars.PUBLIC_URL }}"

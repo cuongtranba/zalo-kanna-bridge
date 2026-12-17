@@ -116,7 +116,7 @@ bun run deploy:cloudflare-worker
 
 Then register `https://zalo-kanna-bridge.<your-subdomain>.workers.dev/zalo/webhook` as the webhook.
 
-After that, every push to `main` that passes CI is deployed by the `deploy` job in `.github/workflows/ci.yml`. It needs the repository secret `CLOUDFLARE_API_TOKEN`, an API token with Workers Scripts Write and Account Settings Read on the account, and the repository variable `CLOUDFLARE_ACCOUNT_ID`. `deploy:cloudflare-worker` updates the Durable Object code immediately, which ends any turn in flight, as a redeploy on Docker would.
+After that, every push to `main` that passes CI is deployed by the `deploy` job in `.github/workflows/ci.yml` when the repository variable `DEPLOY_TARGET` is `cloudflare-worker`. It needs the repository secret `CLOUDFLARE_API_TOKEN`, an API token with Workers Scripts Write and Account Settings Read on the account, the repository variable `CLOUDFLARE_ACCOUNT_ID`, and the repository variable `PUBLIC_URL` (the Worker's URL), which `bun run smoke` checks after the deploy. `deploy:cloudflare-worker` updates the Durable Object code immediately, which ends any turn in flight, as a redeploy on Docker would.
 
 To try the Worker locally, `bun run dev:cloudflare-worker --env-file .env` runs it with local Durable Objects. Other `wrangler` commands need `-c deploy/cloudflare-worker/wrangler.jsonc` too, or the Worker's name (`bunx wrangler tail zalo-kanna-bridge`).
 
